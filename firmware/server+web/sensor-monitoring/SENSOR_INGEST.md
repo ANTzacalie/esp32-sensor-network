@@ -41,6 +41,8 @@ Column names are case-insensitive; spaces, underscores, and punctuation do not m
 
 Timestamps support ISO date/time strings, `yyyy-MM-dd HH:mm:ss`, `dd/MM/yyyy HH:mm:ss`, ISO date-only values, and Unix epoch seconds or milliseconds. The response reports the number of accepted rows.
 
+The server stores timestamps in its local time zone. Send an ISO offset or a Unix timestamp when a device uses another zone. The dashboard history endpoint, `GET /api/modules/{moduleId}/history?hours=24`, returns samples in chronological order for the requested window of 1 to 720 hours.
+
 ## Request example
 
 ```bash
@@ -53,3 +55,16 @@ curl -X POST http://localhost:8080/api/ingest/matrix \
 The existing single-reading endpoint remains available at `POST /api/ingest/{bankId}/{moduleNumber}`.
 
 The single-reading endpoint also accepts optional `latitude` and `longitude` fields in its JSON body. A module's last reported coordinates are returned by `GET /api/banks/{bankId}/modules` and shown in the dashboard's map mode. Existing databases are migrated at startup. Fresh demo installs receive sample locations near Bucharest until real module coordinates arrive.
+
+## Run the platform checks
+
+From the `sensor-monitoring` directory, use JDK 25 and Node.js 20 or newer. In PowerShell, run
+
+```powershell
+.\gradlew.bat bootJar
+node test.js
+```
+
+The script starts the built application on an ephemeral loopback port with a temporary SQLite database. It signs in, uploads readings, checks history and validation, verifies that DELETE returns HTTP 405 and preserves the readings, then signs out and removes the test database.
+
+To check a running instance, run `node test.js --base-url http://localhost:8080`. This mode checks the dashboard, session, API reads and method handling while preserving sensor data. Use `SENSOR_TEST_EMAIL` and `SENSOR_TEST_PASSWORD` for a different login. Run `node test.js --help` for all options.

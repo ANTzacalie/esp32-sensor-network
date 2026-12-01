@@ -25,13 +25,10 @@ class DatabaseSetup {
     fun seedDatabase(jdbc: JdbcTemplate, transactionManager: PlatformTransactionManager) = ApplicationRunner {
         Files.createDirectories(Path.of("data"))
         TransactionTemplate(transactionManager).executeWithoutResult {
-        // Add GPS columns to databases created before map support, then give demo modules sample locations.
+        // Existing modules acquire coordinates when a device reports its position.
         val moduleColumns = jdbc.queryForList("PRAGMA table_info(sensor_module)").map { it["name"]?.toString() }.toSet()
         if ("latitude" !in moduleColumns) jdbc.execute("ALTER TABLE sensor_module ADD COLUMN latitude REAL")
         if ("longitude" !in moduleColumns) jdbc.execute("ALTER TABLE sensor_module ADD COLUMN longitude REAL")
-        jdbc.update("""UPDATE sensor_module SET latitude=44.4268 + (bank_id - 6.5) * 0.0021 + (module_number % 5 - 2) * 0.00035,
-            longitude=26.1025 + (bank_id - 6.5) * 0.0026 + (module_number % 7 - 3) * 0.0004
-            WHERE latitude IS NULL AND longitude IS NULL""")
         if (jdbc.queryForObject("SELECT COUNT(*) FROM sensor_bank", Int::class.java) == 0) {
             // Seed 12 banks, each with 25 example modules and a day of readings so the UI has content immediately.
             repeat(12) { bankIndex ->

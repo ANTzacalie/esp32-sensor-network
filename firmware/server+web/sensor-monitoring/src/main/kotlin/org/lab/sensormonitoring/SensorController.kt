@@ -9,12 +9,12 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.transaction.annotation.Transactional
 import tools.jackson.databind.JsonNode
+import java.time.DateTimeException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
-import java.time.ZoneOffset
-import java.time.format.DateTimeParseException
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 data class Credentials(val email: String, val password: String)
@@ -61,7 +61,7 @@ class SensorController(private val jdbc: JdbcTemplate, @Value("\${sensor.api-key
     fun modules(@PathVariable bankId: Int, session: HttpSession): List<ModuleDto> {
         requireLogin(session)
         return jdbc.query("""SELECT m.id, m.bank_id, m.module_number, m.name, m.status, m.latitude, m.longitude, r.recorded_at, r.temperature, r.pressure, r.humidity, r.movement, r.light
-            FROM sensor_module m LEFT JOIN sensor_reading r ON r.id=(SELECT r2.id FROM sensor_reading r2 WHERE r2.module_id=m.id ORDER BY r2.recorded_at DESC LIMIT 1)
+            FROM sensor_module m LEFT JOIN sensor_reading r ON r.id=(SELECT r2.id FROM sensor_reading r2 WHERE r2.module_id=m.id ORDER BY r2.recorded_at DESC, r2.id DESC LIMIT 1)
             WHERE m.bank_id=? ORDER BY m.module_number""", { rs, _ ->
             ModuleDto(rs.getInt("id"), rs.getInt("bank_id"), rs.getInt("module_number"), rs.getString("name"), rs.getString("status"), rs.getString("recorded_at"), rs.getObject("temperature")?.let { rs.getDouble("temperature") }, rs.getObject("pressure")?.let { rs.getDouble("pressure") }, rs.getObject("humidity")?.let { rs.getDouble("humidity") }, rs.getObject("movement")?.let { rs.getInt("movement") }, rs.getObject("light")?.let { rs.getDouble("light") }, rs.getObject("latitude")?.let { rs.getDouble("latitude") }, rs.getObject("longitude")?.let { rs.getDouble("longitude") })
         }, bankId)
@@ -71,9 +71,12 @@ class SensorController(private val jdbc: JdbcTemplate, @Value("\${sensor.api-key
     @GetMapping("/modules/{moduleId}/history")
     fun history(@PathVariable moduleId: Int, @RequestParam(defaultValue = "24") hours: Int, session: HttpSession): List<ReadingDto> {
         requireLogin(session)
-        return jdbc.query("SELECT recorded_at, temperature, pressure, humidity, movement, light FROM sensor_reading WHERE module_id=? ORDER BY recorded_at DESC LIMIT ?", { rs, _ ->
+        val now = LocalDateTime.now()
+        val since = now.minusHours(hours.coerceIn(1, 720).toLong())
+        return jdbc.query("""SELECT recorded_at, temperature, pressure, humidity, movement, light FROM sensor_reading
+            WHERE module_id=? AND recorded_at BETWEEN ? AND ? ORDER BY recorded_at, id""", { rs, _ ->
             ReadingDto(rs.getString("recorded_at"), rs.getDouble("temperature"), rs.getDouble("pressure"), rs.getDouble("humidity"), rs.getInt("movement"), rs.getDouble("light"))
-        }, moduleId, hours.coerceIn(1, 168)).reversed()
+        }, moduleId, since.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME), now.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME))
     }
 
     /** Accept a JSON table, validate every row, then store the whole batch as one transaction. */
@@ -86,7 +89,7 @@ class SensorController(private val jdbc: JdbcTemplate, @Value("\${sensor.api-key
         requireSensorKey(key)
         val (headerNode, rowNodes) = extractTable(body)
         // Normalize headings so names like "GPS Latitude" and "gps_latitude" map to the same field.
-        val columns = headerNode.mapIndexed { index, node -> normalizeHeader(node.asText()) to index }.toMap()
+        val columns = headerNode.mapIndexed { index, node -> normalizeHeader(node.asString("")) to index }.toMap()
         val bankColumn = column(columns, "bank", "sensorbank", "bankid")
         val moduleColumn = column(columns, "sensornumber", "modulenumber", "sensorid", "modulenumberid")
         val timestampColumn = column(columns, "timestamp", "datetime", "sensordatetime", "timeanddateonsensor", "recordedat")
@@ -113,7 +116,10 @@ class SensorController(private val jdbc: JdbcTemplate, @Value("\${sensor.api-key
             if (!row.isArray || row.size() < headerNode.size) {
                 throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Row ${rowIndex + 1} does not have enough cells for the header")
             }
-            fun cell(index: Int?): String? = index?.let { row.get(it) }?.takeUnless { it.isNull }?.asText()?.trim()?.takeIf { it.isNotEmpty() }
+            fun cell(index: Int?): String? = index?.let { row.get(it) }?.takeUnless { it.isNull }?.let {
+                if (it.isContainer) throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected a scalar value in row ${rowIndex + 1}")
+                it.asString().trim().takeIf(String::isNotEmpty)
+            }
             val bankId = cell(bankColumn)?.toIntOrNull() ?: throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid sensor bank in row ${rowIndex + 1}")
             val moduleNumber = cell(moduleColumn)?.toIntOrNull() ?: throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid sensor number in row ${rowIndex + 1}")
             val timestampText = if (timestampColumn != null) cell(timestampColumn) else listOfNotNull(cell(dateColumn), cell(timeColumn)).joinToString(" ").takeIf { it.isNotBlank() }
@@ -126,8 +132,8 @@ class SensorController(private val jdbc: JdbcTemplate, @Value("\${sensor.api-key
                 light = cell(lightColumn)?.toDoubleOrNull() ?: invalidCell(rowIndex, "light")
             )
             validateReading(reading, rowIndex)
-            val latitude = cell(latitudeColumn)?.toDoubleOrNull()
-            val longitude = cell(longitudeColumn)?.toDoubleOrNull()
+            val latitude = cell(latitudeColumn)?.let { it.toDoubleOrNull() ?: invalidCell(rowIndex, "latitude") }
+            val longitude = cell(longitudeColumn)?.let { it.toDoubleOrNull() ?: invalidCell(rowIndex, "longitude") }
             validateCoordinates(latitude, longitude, rowIndex)
             val moduleId = jdbc.query("SELECT id FROM sensor_module WHERE bank_id=? AND module_number=?", { rs, _ -> rs.getInt(1) }, bankId, moduleNumber).firstOrNull()
                 ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Sensor module $moduleNumber was not found in bank $bankId")
@@ -152,6 +158,7 @@ class SensorController(private val jdbc: JdbcTemplate, @Value("\${sensor.api-key
     }
 
     /** Accept one reading directly from a module; optional GPS values update its saved map pin. */
+    @Transactional
     @PostMapping("/ingest/{bankId}/{moduleNumber}")
     fun ingest(
         @PathVariable bankId: Int,
@@ -180,7 +187,7 @@ class SensorController(private val jdbc: JdbcTemplate, @Value("\${sensor.api-key
     }
 
     private fun validateReading(reading: SensorPayload, rowIndex: Int? = null) {
-        if (reading.temperature !in -80.0..100.0 || reading.pressure !in 100.0..1200.0 || reading.humidity !in 0.0..100.0 || reading.movement < 0 || reading.light < 0.0) {
+        if (reading.temperature !in -80.0..100.0 || reading.pressure !in 100.0..1200.0 || reading.humidity !in 0.0..100.0 || reading.movement < 0 || !reading.light.isFinite() || reading.light < 0.0) {
             val rowText = rowIndex?.let { " in row ${it + 1}" } ?: ""
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Reading values are outside supported ranges$rowText")
         }
@@ -204,17 +211,17 @@ class SensorController(private val jdbc: JdbcTemplate, @Value("\${sensor.api-key
     /** Normalize common device timestamp formats to an ISO local date/time string for SQLite. */
     private fun parseSensorTimestamp(value: String, rowIndex: Int): String {
         val timestamp = try {
-            runCatching { LocalDateTime.parse(value, DateTimeFormatter.ISO_DATE_TIME) }.getOrNull()
-                ?: runCatching { OffsetDateTime.parse(value, DateTimeFormatter.ISO_DATE_TIME).toLocalDateTime() }.getOrNull()
+            runCatching { OffsetDateTime.parse(value).atZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime() }.getOrNull()
+                ?: runCatching { LocalDateTime.parse(value, DateTimeFormatter.ISO_LOCAL_DATE_TIME) }.getOrNull()
                 ?: runCatching { LocalDateTime.parse(value, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")) }.getOrNull()
                 ?: runCatching { LocalDateTime.parse(value, DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss")) }.getOrNull()
                 ?: runCatching { LocalDate.parse(value, DateTimeFormatter.ISO_DATE).atStartOfDay() }.getOrNull()
                 ?: run {
-                    val epoch = value.toLongOrNull() ?: throw DateTimeParseException("Unsupported timestamp", value, 0)
-                    if (value.length >= 13) LocalDateTime.ofInstant(Instant.ofEpochMilli(epoch), ZoneOffset.UTC)
-                    else LocalDateTime.ofInstant(Instant.ofEpochSecond(epoch), ZoneOffset.UTC)
+                    val epoch = value.toLongOrNull() ?: throw DateTimeException("Unsupported timestamp")
+                    val instant = if (value.trimStart('-').length >= 13) Instant.ofEpochMilli(epoch) else Instant.ofEpochSecond(epoch)
+                    LocalDateTime.ofInstant(instant, ZoneId.systemDefault())
                 }
-        } catch (_: DateTimeParseException) {
+        } catch (_: DateTimeException) {
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid sensor date/time in row ${rowIndex + 1}: $value")
         }
         return timestamp.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)

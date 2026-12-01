@@ -1,52 +1,441 @@
-// Small selector helpers keep the dashboard code readable without a framework.
-const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
-// Shared UI state: selected bank/module, chart mode, and current map viewport.
-const state={banks:[],modules:[],networkModules:[],bankId:1,selected:null,history:[],metric:'temperature',list:false,view:'grid',mapScope:'bank',mapZoom:13,mapCenter:null,drag:null};
-const metricMeta={temperature:{label:'TEMPERATURE',unit:'°C',key:'temperature'},humidity:{label:'HUMIDITY',unit:'%',key:'humidity'},pressure:{label:'PRESSURE',unit:'hPa',key:'pressure'},light:{label:'LIGHT LEVEL',unit:'lux',key:'light'}};
-const fmt=(n,d=1)=>n==null?'—':Number(n).toFixed(d);
-// Send same-origin JSON requests and let the browser attach the sign-in cookie.
-async function api(url,options={}){const response=await fetch(url,{credentials:'same-origin',headers:{'Content-Type':'application/json',...(options.headers||{})},...options});if(!response.ok){let msg='Something went wrong';try{msg=(await response.json()).message||msg}catch{};throw new Error(msg)}return response.status===204?null:response.json()}
-// Apply the chosen color theme and remember it between visits.
-function setTheme(light){document.body.classList.toggle('light',light);localStorage.setItem('sensormon-theme',light?'light':'dark')}
-function toast(message){const el=$('#toast');el.textContent=message;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),2400)}
-// Restore the dashboard when a valid session cookie is present; otherwise show sign-in.
-async function checkSession(){try{const session=await api('/api/session');if(session.authenticated){showApp(session.email);return}showLogin()}catch{showLogin()}}
-function showLogin(){$('#login').classList.remove('hidden');$('#app').classList.add('hidden')}
-async function showApp(email){$('#login').classList.add('hidden');$('#app').classList.remove('hidden');$('#profileEmail').textContent=email||'Administrator';const now=new Date();$('#weekday').textContent=now.toLocaleDateString('en-US',{weekday:'long'}).toUpperCase();$('#today').textContent=now.toLocaleDateString('en-US',{month:'short',day:'2-digit',year:'numeric'}).toUpperCase();try{state.banks=await api('/api/banks');renderBanks();await loadBank(state.bankId)}catch(e){toast(e.message)}}
-// Load a bank, refresh its summary cards, and redraw the selected module.
-async function loadBank(id){const changed=state.bankId!==Number(id);state.bankId=Number(id);if(changed){state.mapCenter=null;state.mapZoom=13}const bank=state.banks.find(b=>b.id===state.bankId);$('#crumbBank').textContent=bank?bank.name:'Overview';$$('.bank-button').forEach(b=>b.classList.toggle('active',Number(b.dataset.id)===state.bankId));state.modules=await api(`/api/banks/${state.bankId}/modules`);$('#moduleCount').textContent=state.modules.length;$('#modulesCaption').textContent='Modules in this bank';$('#totalModules').textContent=bank?bank.modules:300;$('#onlineModules').innerHTML=`${bank?bank.online:state.banks.reduce((a,b)=>a+b.online,0)} <small>modules</small>`;$('#onlineCaption').textContent=bank?'Connected in this bank':'Connected to network';$('#avgTemp').innerHTML=`${fmt(average(state.modules.map(m=>m.temperature)))}<small>°C</small>`;$('#movementCount').innerHTML=`${state.modules.reduce((n,m)=>n+(m.movement||0),0)}<small>events</small>`;renderModules();const first=state.modules[0];if(first)selectModule(state.selected&&state.selected.bankId===state.bankId?state.modules.find(m=>m.id===state.selected.id)||first:first);if(state.view==='map'&&state.mapScope==='all')refreshNetworkMap()}
-function average(values){const nums=values.filter(v=>v!=null);return nums.length?nums.reduce((a,b)=>a+b,0)/nums.length:0}
-// Create the bank navigation buttons from the list returned by the server.
-function renderBanks(){$('#bankNav').innerHTML=state.banks.map(b=>`<button class="bank-button ${b.id===state.bankId?'active':''}" data-id="${b.id}"><span class="bank-square">${String(b.id).padStart(2,'0')}</span><span>${b.name}</span><i class="bank-status"></i></button>`).join('');$$('.bank-button').forEach(b=>b.addEventListener('click',()=>loadBank(b.dataset.id)))}
-function spark(i){const vals=Array.from({length:7},(_,j)=>12+Math.sin((j+i)*1.31)*6+Math.cos(i+j*2)*3);return vals.map((v,j)=>`${j?'L':'M'}${j*8},${18-v}`).join(' ')}
-// Draw cards for the selected bank, or swap those cards for the map.
-function renderModules(){const query=$('#search').value.trim().toLowerCase();const filtered=state.modules.filter(m=>m.name.toLowerCase().includes(query)||String(m.number).includes(query));const mapMode=state.view==='map';$('#moduleGrid').classList.toggle('hidden',mapMode||!filtered.length);$('#emptyState').classList.toggle('hidden',mapMode||!!filtered.length);$('#mapView').classList.toggle('hidden',!mapMode);$('#moduleGrid').classList.toggle('list-view',state.list);$('#moduleGrid').innerHTML=filtered.map(m=>`<article class="module-card ${m.status==='offline'?'offline':''} ${state.selected?.id===m.id?'selected':''}" data-id="${m.id}" tabindex="0" role="button" aria-label="Select ${m.name}"><div class="module-top"><div class="module-id"><span class="module-mini-icon">⌁</span>${m.name}</div><span class="module-status"><i></i>${m.status==='online'?'ONLINE':'OFFLINE'}</span></div><div class="module-reading">${fmt(m.temperature)} <small>°C</small></div><div class="module-sub"><span>Temperature</span><svg class="mini-spark" viewBox="0 0 54 18"><path d="${spark(m.number)}"/></svg></div></article>`).join('');$$('.module-card').forEach(card=>{const activate=()=>selectModule(state.modules.find(m=>m.id===Number(card.dataset.id)));card.addEventListener('click',activate);card.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();activate()}})});if(mapMode)renderMap(filtered)}
-// Convert GPS coordinates into the Web Mercator pixel grid used by OSM tiles.
-function mapProject(lat,lon,zoom){const scale=256*2**zoom,clamped=Math.max(-85.0511,Math.min(85.0511,lat));return{x:(lon+180)/360*scale,y:(1-Math.log(Math.tan(clamped*Math.PI/180)+1/Math.cos(clamped*Math.PI/180))/Math.PI)/2*scale}}
-// Fetch the modules from all 12 banks when network-wide map mode is selected.
-// Fetch every bank only when the user asks for the network-wide map.
-async function refreshNetworkMap(){try{state.networkModules=(await Promise.all(state.banks.map(b=>api(`/api/banks/${b.id}/modules`)))).flat();if(state.view==='map'&&state.mapScope==='all')renderModules()}catch(e){toast(`Map refresh failed: ${e.message}`)}}
-// Draw OpenStreetMap tiles and place clickable sensor markers over them.
-function renderMap(bankModules){const modules=state.mapScope==='all'&&state.networkModules.length?state.networkModules:bankModules;const query=$('#search').value.trim().toLowerCase(),visibleModules=modules.filter(m=>m.name.toLowerCase().includes(query)||String(m.number).includes(query)),canvas=$('#mapCanvas'),tiles=$('#mapTiles'),markers=$('#mapMarkers'),located=visibleModules.filter(m=>Number.isFinite(m.latitude)&&Number.isFinite(m.longitude));$('#mapBankTitle').textContent=state.mapScope==='all'?'All sensor banks':state.banks.find(b=>b.id===state.bankId)?.name||'Sensor bank';$('#mapLocationCount').textContent=`${located.length} of ${visibleModules.length} modules located`;
-  if(!state.mapCenter){const all=located.length?located:modules.filter(m=>Number.isFinite(m.latitude)&&Number.isFinite(m.longitude));state.mapCenter=all.length?{latitude:all.reduce((s,m)=>s+m.latitude,0)/all.length,longitude:all.reduce((s,m)=>s+m.longitude,0)/all.length}:{latitude:44.4268,longitude:26.1025}}
-  const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height)return;const center=mapProject(state.mapCenter.latitude,state.mapCenter.longitude,state.mapZoom),left=center.x-width/2,top=center.y-height/2,n=2**state.mapZoom;tiles.innerHTML='';
-  for(let tx=Math.floor(left/256);tx<=Math.floor((left+width)/256);tx++)for(let ty=Math.floor(top/256);ty<=Math.floor((top+height)/256);ty++){if(ty<0||ty>=n)continue;const img=document.createElement('img');img.alt='';img.draggable=false;img.loading='lazy';img.src=`https://tile.openstreetmap.org/${state.mapZoom}/${((tx%n)+n)%n}/${ty}.png`;img.style.left=`${tx*256-left}px`;img.style.top=`${ty*256-top}px`;tiles.appendChild(img)}
-  $('#mapEmpty').classList.toggle('hidden',located.length>0);markers.innerHTML='';located.forEach(m=>{const point=mapProject(m.latitude,m.longitude,state.mapZoom),x=point.x-left,y=point.y-top;if(x < -30||y < -30||x>width+30||y>height+30)return;const marker=document.createElement('button');marker.className=`map-marker ${m.status==='offline'?'offline':''} ${state.selected?.id===m.id?'selected':''}`;marker.style.left=`${x}px`;marker.style.top=`${y}px`;marker.title=`${m.name} · ${fmt(m.temperature)} °C`;marker.setAttribute('aria-label',`${m.name}, ${m.status}, ${fmt(m.temperature)} degrees`);marker.innerHTML=`<span>${String(m.number).padStart(2,'0')}</span>`;marker.addEventListener('pointerdown',e=>e.stopPropagation());marker.addEventListener('click',e=>{e.stopPropagation();selectModule(m)});markers.appendChild(marker)});$('#mapZoomLevel').textContent=String(state.mapZoom)}
-// Re-center and zoom the map to include every currently visible marker.
-function fitMap(){const source=state.mapScope==='all'&&state.networkModules.length?state.networkModules:state.modules,modules=source.filter(m=>Number.isFinite(m.latitude)&&Number.isFinite(m.longitude));if(!modules.length){state.mapCenter={latitude:44.4268,longitude:26.1025};state.mapZoom=12;renderModules();return}const south=Math.min(...modules.map(m=>m.latitude)),north=Math.max(...modules.map(m=>m.latitude)),west=Math.min(...modules.map(m=>m.longitude)),east=Math.max(...modules.map(m=>m.longitude));state.mapCenter={latitude:(south+north)/2,longitude:(west+east)/2};const canvas=$('#mapCanvas'),spanLat=Math.max(north-south,.0005),spanLon=Math.max(east-west,.0005),zLat=Math.log2(Math.max(canvas.clientHeight-80,100)*360/(256*spanLat)),zLon=Math.log2(Math.max(canvas.clientWidth-80,100)*360/(256*spanLon));state.mapZoom=Math.max(4,Math.min(18,Math.floor(Math.min(zLat,zLon))));renderModules()}
-// Fill the detail panel and load the selected module's recent history.
-// Update the live-reading panel and chart after a module is selected.
-async function selectModule(module){if(!module)return;state.selected=module;renderModules();$('#detailNumber').textContent=String(module.number).padStart(2,'0');$('#detailBank').textContent=`BANK ${String(module.bankId).padStart(2,'0')}`;$('#detailName').innerHTML=`${module.name} <span class="online-pill ${module.status==='offline'?'offline':''}"><i></i> ${module.status==='online'?'Online':'Offline'}</span>`;$('#readingTemp').innerHTML=`${fmt(module.temperature)} <i>°C</i>`;$('#readingPressure').innerHTML=`${fmt(module.pressure)} <i>hPa</i>`;$('#readingHumidity').innerHTML=`${fmt(module.humidity)} <i>%</i>`;$('#readingMovement').innerHTML=`${module.movement??'—'} <i>events</i>`;$('#readingLight').innerHTML=`${fmt(module.light,0)} <i>lux</i>`;$('#lastSync').textContent=module.recordedAt?new Date(module.recordedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'No data';try{state.history=await api(`/api/modules/${module.id}/history?hours=24`);drawChart()}catch(e){toast(e.message)}}
-// Scale the selected sensor readings and redraw the SVG chart.
-function drawChart(){const meta=metricMeta[state.metric],values=state.history.map(p=>p[meta.key]).filter(v=>v!=null);$('#chartValue').innerHTML=`${fmt(state.selected?.[meta.key],state.metric==='light'?0:1)} <small>${meta.unit}</small><span id="chartTrend" class="trend">↗ 24H</span>`;$('.chart-metric-label').textContent=meta.label;const min=Math.min(...values),max=Math.max(...values),pad=(max-min||1)*.2,lo=min-pad,hi=max+pad,W=760,H=210,pts=values.map((v,i)=>[i*(W/Math.max(values.length-1,1)),H-((v-lo)/(hi-lo))*H]);const line=pts.map(([x,y],i)=>`${i?'L':'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');$('#chartLine').setAttribute('d',line);$('#chartArea').setAttribute('d',`${line} L${W},${H} L0,${H} Z`);$('#gridLines').innerHTML=[0,1,2,3].map(i=>`<line class="chart-grid-line" x1="0" x2="${W}" y1="${i*H/3}" y2="${i*H/3}"/>`).join('');$('#chartPoints').innerHTML=pts.filter((_,i)=>i%4===0||i===pts.length-1).map(([x,y])=>`<circle class="chart-dot" cx="${x}" cy="${y}" r="3.5"/>`).join('');$('#yLabels').innerHTML=[hi,(hi+lo)/2,lo].map(v=>`<span>${fmt(v,state.metric==='light'?0:1)}</span>`).join('');const first=values[0]||0,last=values.at(-1)||0,delta=first?((last-first)/first*100):0;$('#chartTrend').textContent=`${delta>=0?'↗':'↘'} ${Math.abs(delta).toFixed(1)}%`;$('#chartTrend').style.color=delta>=0?'#68d4a2':'#ef9b84'}
-// Download the current bank's readings as CSV or easy-to-read plain text.
-function exportData(type){const rows=[['Bank','Module','Status','Recorded at','Temperature °C','Pressure hPa','Humidity %','Movement events','Light lux'],...state.modules.map(m=>[state.banks.find(b=>b.id===m.bankId)?.name,m.name,m.status,m.recordedAt,m.temperature,m.pressure,m.humidity,m.movement,m.light])];let content,name,mime;if(type==='csv'){content=rows.map(row=>row.map(v=>`"${String(v??'').replaceAll('"','""')}"`).join(',')).join('\r\n');name=`sensor-bank-${String(state.bankId).padStart(2,'0')}.csv`;mime='text/csv'}else{content=rows.map((row,i)=>i?`${row[0]} / ${row[1]} — ${row[2]} | ${row[4]} °C | ${row[5]} hPa | ${row[6]}% humidity | ${row[7]} movement | ${row[8]} lux`:row.join(' · ')).join('\n');name=`sensor-bank-${String(state.bankId).padStart(2,'0')}.txt`;mime='text/plain'}const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([content],{type:mime}));a.download=name;a.click();URL.revokeObjectURL(a.href);toast(`Exported ${state.modules.length} modules as ${type.toUpperCase()}`)}
-// Sign in with email/password and switch to the dashboard on success.
-$('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const button=e.currentTarget.querySelector('button');button.disabled=true;$('#loginError').textContent='';try{const result=await api('/api/login',{method:'POST',body:JSON.stringify({email:$('#email').value,password:$('#password').value})});await showApp(result.email)}catch(err){$('#loginError').textContent=err.message}finally{button.disabled=false}});
-$$('.theme-toggle').forEach(b=>b.addEventListener('click',()=>setTheme(!document.body.classList.contains('light'))));
-$('#logout').addEventListener('click',async()=>{try{await api('/api/logout',{method:'POST'})}finally{showLogin()}});
-$('#search').addEventListener('input',renderModules);$('#exportCsv').addEventListener('click',()=>exportData('csv'));$('#exportText').addEventListener('click',()=>exportData('txt'));
-// Wire the view buttons, map controls, chart selector, and keyboard shortcut.
-$('#metricSelect').addEventListener('change',e=>{state.metric=e.target.value;drawChart()});$$('.view-button').forEach(b=>b.addEventListener('click',()=>{state.view=b.dataset.view;state.list=state.view==='list';$$('.view-button').forEach(v=>v.classList.toggle('active',v===b));if(state.view==='map'&&state.mapScope==='all'){state.mapCenter=null;refreshNetworkMap()}else renderModules()}));$('#mapScope').addEventListener('change',e=>{state.mapScope=e.target.value;state.mapCenter=null;if(state.mapScope==='all')refreshNetworkMap();else renderModules()});$('#mapZoomIn').addEventListener('click',()=>{state.mapZoom=Math.min(19,state.mapZoom+1);renderModules()});$('#mapZoomOut').addEventListener('click',()=>{state.mapZoom=Math.max(3,state.mapZoom-1);renderModules()});$('#mapFit').addEventListener('click',fitMap);let movedMap=false;$('#mapCanvas').addEventListener('pointerdown',e=>{if(state.view!=='map')return;const center=mapProject(state.mapCenter.latitude,state.mapCenter.longitude,state.mapZoom);state.drag={x:e.clientX,y:e.clientY,world:center};movedMap=false;e.currentTarget.setPointerCapture(e.pointerId);e.currentTarget.classList.add('dragging')});$('#mapCanvas').addEventListener('pointermove',e=>{if(!state.drag)return;if(Math.abs(e.clientX-state.drag.x)+Math.abs(e.clientY-state.drag.y)>3)movedMap=true;const scale=256*2**state.mapZoom,x=state.drag.world.x-(e.clientX-state.drag.x),y=state.drag.world.y-(e.clientY-state.drag.y),n=Math.PI-2*Math.PI*y/scale;state.mapCenter={longitude:x/scale*360-180,latitude:180/Math.PI*Math.atan(Math.sinh(n))};renderModules()});const finishMapDrag=e=>{state.drag=null;e.currentTarget.classList.remove('dragging')};$('#mapCanvas').addEventListener('pointerup',finishMapDrag);$('#mapCanvas').addEventListener('pointercancel',finishMapDrag);$$('.chart-period button').forEach(b=>b.addEventListener('click',()=>{$$('.chart-period button').forEach(v=>v.classList.remove('active'));b.classList.add('active');toast(`${b.textContent} history selected`)}));$('#helpButton').addEventListener('click',()=>toast('ξensorMon sensor network · 12 banks · 300 modules'));$('.chart-expand').addEventListener('click',()=>$('#detailSection').scrollIntoView({behavior:'smooth',block:'center'}));document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();$('#search').focus()}});window.addEventListener('resize',()=>{if(state.view==='map')renderModules()});
-// Start in the saved theme, restore the session, and refresh readings every 15 seconds.
-if(localStorage.getItem('sensormon-theme')==='light')setTheme(true);checkSession();setInterval(()=>{if(!$('#app').classList.contains('hidden'))loadBank(state.bankId).catch(e=>console.warn('Sensor refresh failed',e))},15000);
+const $ = selector => document.querySelector(selector);
+const $$ = selector => [...document.querySelectorAll(selector)];
+const pad = number => String(number).padStart(2, '0');
+const format = (number, digits = 1) => Number.isFinite(number) ? number.toFixed(digits) : '—';
+const periods = {24: '24 hours', 168: '7 days', 720: '30 days'};
+const metrics = {
+  temperature: {label: 'Temperature', unit: '°C', digits: 1},
+  pressure: {label: 'Pressure', unit: 'hPa', digits: 1},
+  humidity: {label: 'Humidity', unit: '%', digits: 1},
+  light: {label: 'Light level', unit: 'lux', digits: 0}
+};
+const state = {
+  signedIn: false, banks: [], bankId: null, modules: [], selected: null,
+  networkModules: null, view: 'grid', scope: 'bank', hours: 24, metric: 'temperature',
+  history: [], historyMessage: '', bankRequest: 0, historyRequest: 0, mapRequest: 0
+};
+
+function element(tag, className, value) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (value !== undefined) node.textContent = value;
+  return node;
+}
+
+async function api(url, body) {
+  const response = await fetch(url, body === undefined ? {} : {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+  });
+  if (!response.ok) {
+    if (response.status === 401 && state.signedIn) showLogin();
+    const fallback = response.status === 401 ? 'Please check your email and password.' : `Request failed (HTTP ${response.status}).`;
+    const problem = await response.json().catch(() => ({}));
+    throw new Error(problem.message || fallback);
+  }
+  return response.json();
+}
+
+let toastTimer;
+function toast(message) {
+  const node = $('#toast');
+  node.textContent = message;
+  node.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.classList.remove('show'), 3200);
+}
+
+function setSync(text, status) {
+  $('#syncState').textContent = text;
+  $('#syncState').dataset.status = status;
+}
+
+function applyTheme(light) {
+  document.body.classList.toggle('light', light);
+  document.querySelector('meta[name="theme-color"]').content = light ? '#f1f5f2' : '#101a22';
+  for (const button of $$('.theme-toggle')) {
+    const action = light ? 'Use dark theme' : 'Use light theme';
+    button.setAttribute('aria-label', action);
+    button.title = action;
+  }
+}
+
+function showLogin() {
+  state.signedIn = false;
+  state.bankRequest++;
+  state.historyRequest++;
+  state.mapRequest++;
+  state.bankId = null;
+  state.modules = [];
+  state.networkModules = null;
+  state.selected = null;
+  state.history = [];
+  $('#app').classList.add('hidden');
+  $('#detailSection').classList.add('hidden');
+  $('#login').classList.remove('hidden');
+  $('#password').value = '';
+}
+
+async function showApp(email) {
+  state.signedIn = true;
+  $('#login').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  $('#profileEmail').textContent = email;
+  const now = new Date();
+  $('#weekday').textContent = now.toLocaleDateString(undefined, {weekday: 'long'});
+  $('#today').textContent = now.toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'});
+  $('#search').value = '';
+  await loadBanks();
+}
+
+async function loadBanks() {
+  const version = ++state.bankRequest;
+  setSync('Connecting', 'loading');
+  try {
+    const banks = await api('/api/banks');
+    if (version !== state.bankRequest) return;
+    state.banks = banks;
+    $('.bank-count').textContent = banks.length;
+    const buttons = banks.map(bank => {
+      const button = element('button', 'bank-button');
+      button.dataset.id = bank.id;
+      button.append(element('span', 'bank-square', pad(bank.id)), document.createTextNode(bank.name));
+      button.addEventListener('click', () => loadBank(bank.id));
+      return button;
+    });
+    $('#bankNav').replaceChildren(...buttons);
+    $('#mobileBank').replaceChildren(...banks.map(bank => new Option(bank.name, bank.id)));
+    if (banks.length) await loadBank(banks[0].id);
+    else {
+      renderSummary();
+      renderModules();
+      setSync('No banks', 'ok');
+    }
+  } catch (error) {
+    if (version === state.bankRequest) { setSync('Retrying', 'error'); toast(error.message); }
+  }
+}
+
+async function loadBank(id, requestedModule = null) {
+  const version = ++state.bankRequest;
+  const changed = state.bankId !== id;
+  state.bankId = id;
+  const bank = state.banks.find(item => item.id === id);
+  $('#crumbBank').textContent = bank.name;
+  $('#mobileBank').value = String(id);
+  for (const button of $$('.bank-button')) {
+    const current = Number(button.dataset.id) === id;
+    button.classList.toggle('active', current);
+    if (current) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+  }
+  if (changed) {
+    state.selected = null;
+    state.modules = [];
+    state.historyRequest++;
+    $('#detailSection').classList.add('hidden');
+    if (state.scope === 'bank') sensorMap.reset();
+    renderSummary();
+    renderModules();
+    $('#emptyState').textContent = 'Loading modules…';
+    setSync('Loading', 'loading');
+  }
+  try {
+    const modules = await api(`/api/banks/${id}/modules`);
+    if (version !== state.bankRequest) return;
+    state.modules = modules;
+    renderSummary();
+    const pick = modules.find(m => m.id === (requestedModule ?? state.selected?.id)) || modules[0];
+    if (pick) selectModule(pick);
+    else { state.selected = null; $('#detailSection').classList.add('hidden'); }
+    renderModules();
+    setSync('Live', 'ok');
+    if (state.view === 'map' && state.scope === 'all') refreshNetworkMap();
+  } catch (error) {
+    if (version !== state.bankRequest) return;
+    setSync('Retrying', 'error');
+    if (changed) $('#emptyState').textContent = 'Could not load this bank. Retrying…';
+    toast(error.message);
+  }
+}
+
+function renderSummary() {
+  const modules = state.modules;
+  const temps = modules.map(m => m.temperature).filter(Number.isFinite);
+  const movement = modules.map(m => m.movement).filter(Number.isFinite);
+  $('#totalModules').textContent = modules.length;
+  $('#onlineModules').textContent = modules.filter(m => m.status === 'online').length;
+  $('#avgTemp').textContent = temps.length ? format(temps.reduce((a, b) => a + b, 0) / temps.length) + ' °C' : '—';
+  $('#movementCount').textContent = movement.length ? movement.reduce((a, b) => a + b, 0) : '—';
+  $('#moduleCount').textContent = modules.length;
+  $('#exportCsv').disabled = $('#exportText').disabled = !modules.length;
+}
+
+function matchesSearch(module) {
+  const query = $('#search').value.trim().toLowerCase();
+  return module.name.toLowerCase().includes(query) || String(module.number).includes(query);
+}
+
+async function refreshNetworkMap() {
+  const version = ++state.mapRequest;
+  try {
+    const byBank = await Promise.all(state.banks.map(b => api(`/api/banks/${b.id}/modules`)));
+    if (version !== state.mapRequest) return;
+    state.networkModules = byBank.flat();
+    if (state.view === 'map' && state.scope === 'all') renderModules();
+  } catch (error) {
+    if (version === state.mapRequest && state.signedIn) {
+      $('#mapLocationCount').textContent = 'Network map could not refresh';
+      toast(error.message);
+    }
+  }
+}
+
+function renderModules() {
+  const mapMode = state.view === 'map';
+  const filtered = state.modules.filter(matchesSearch);
+  $('#mapView').classList.toggle('hidden', !mapMode);
+  $('#moduleGrid').classList.toggle('hidden', mapMode || !filtered.length);
+  $('#emptyState').classList.toggle('hidden', mapMode || !!filtered.length);
+  $('#emptyState').textContent = state.modules.length ? 'No modules match your search.' : 'No modules in this bank.';
+  if (mapMode) {
+    const all = state.scope === 'all';
+    const modules = all ? (state.networkModules || []) : state.modules;
+    const title = all ? 'All sensor banks' : $('#crumbBank').textContent;
+    sensorMap.render(modules.filter(matchesSearch), state.selected?.id, title, pickModule);
+    if (all && !state.networkModules) $('#mapLocationCount').textContent = 'Loading banks…';
+    return;
+  }
+  $('#moduleGrid').classList.toggle('list-view', state.view === 'list');
+  const focused = document.activeElement?.closest('.module-card')?.dataset.id;
+  const cards = filtered.map(module => {
+    const card = element('button', 'module-card');
+    card.dataset.id = module.id;
+    card.classList.toggle('offline', module.status === 'offline');
+    card.classList.toggle('selected', module.id === state.selected?.id);
+    card.setAttribute('aria-pressed', String(module.id === state.selected?.id));
+    const top = element('span', 'module-top');
+    top.append(element('span', 'module-id', module.name), element('span', 'module-status', module.status === 'online' ? 'Online' : 'Offline'));
+    const bottom = element('span', 'module-bottom');
+    const reading = element('span', 'module-reading', format(module.temperature) + ' ');
+    reading.append(element('small', '', '°C'));
+    const arrow = element('span', 'module-arrow', '↗');
+    arrow.setAttribute('aria-hidden', 'true');
+    bottom.append(reading, arrow);
+    card.append(top, bottom);
+    card.addEventListener('click', () => pickModule(module));
+    return card;
+  });
+  $('#moduleGrid').replaceChildren(...cards);
+  if (focused) cards.find(card => card.dataset.id === focused)?.focus({preventScroll: true});
+}
+
+async function pickModule(module) {
+  if (module.bankId !== state.bankId) await loadBank(module.bankId, module.id);
+  else { selectModule(module); renderModules(); }
+  if (state.selected?.id === module.id) {
+    $('#detailSection').focus({preventScroll: true});
+    $('#detailSection').scrollIntoView({block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+  }
+}
+
+function selectModule(module) {
+  const changed = state.selected?.id !== module.id;
+  state.selected = module;
+  $('#detailSection').classList.remove('hidden');
+  $('#detailName').textContent = module.name;
+  $('#detailNumber').textContent = pad(module.number);
+  $('#detailBank').textContent = 'Bank ' + pad(module.bankId);
+  $('#detailStatus').textContent = module.status === 'online' ? 'Online' : 'Offline';
+  $('#detailStatus').classList.toggle('offline', module.status === 'offline');
+  for (const [id, field, unit, digits] of [
+    ['Temp', 'temperature', '°C', 1], ['Pressure', 'pressure', 'hPa', 1], ['Humidity', 'humidity', '%', 1],
+    ['Movement', 'movement', 'events', 0], ['Light', 'light', 'lux', 0]
+  ]) {
+    $('#reading' + id).textContent = format(module[field], digits) + ' ' + unit;
+  }
+  $('#lastSync').textContent = module.recordedAt ? module.recordedAt.replace('T', ' ').slice(0, 19) : 'No sample';
+  loadHistory(changed);
+}
+
+async function loadHistory(clear) {
+  const version = ++state.historyRequest;
+  if (clear) { state.history = []; state.historyMessage = 'Loading history…'; drawChart(); }
+  try {
+    const points = await api(`/api/modules/${state.selected.id}/history?hours=${state.hours}`);
+    if (version !== state.historyRequest) return;
+    state.history = points;
+    state.historyMessage = '';
+  } catch (error) {
+    if (version !== state.historyRequest) return;
+    state.history = [];
+    state.historyMessage = 'Could not load history.';
+    toast(error.message);
+  }
+  drawChart();
+}
+
+// Each horizontal pixel keeps its low and high sample in timestamp order to preserve narrow peaks.
+function chartSeries(points, start, span, low, high) {
+  const width = 760, height = 210;
+  const path = [];
+  let bucket = -1, min, max;
+  const xy = point => {
+    const x = span ? (point.time - start) / span * width : width / 2;
+    return [x, height * (1 - (point.value - low) / (high - low))];
+  };
+  function add(point) {
+    const [x, y] = xy(point);
+    path.push((path.length ? 'L' : 'M') + x.toFixed(2) + ',' + y.toFixed(2));
+  }
+  function flush() {
+    if (!min) return;
+    if (min.index <= max.index) { add(min); if (min !== max) add(max); }
+    else { add(max); add(min); }
+  }
+  for (const point of points) {
+    const column = Math.floor(xy(point)[0]);
+    if (column !== bucket) { flush(); bucket = column; min = max = point; }
+    else {
+      if (point.value < min.value) min = point;
+      if (point.value > max.value) max = point;
+    }
+  }
+  flush();
+  if (points.length > 1) add(points.at(-1));
+  return {line: path.join(' '), last: xy(points.at(-1))};
+}
+
+function drawChart() {
+  const metric = metrics[state.metric];
+  const points = [];
+  let min = Infinity, max = -Infinity;
+  for (const reading of state.history) {
+    const value = reading[state.metric];
+    // Timestamps in the API are server wall time. Use UTC for arithmetic and labels to preserve them across browser time zones.
+    const time = Date.parse(reading.recordedAt + 'Z');
+    if (!Number.isFinite(value) || !Number.isFinite(time)) continue;
+    points.push({time, value, index: points.length});
+    min = Math.min(min, value);
+    max = Math.max(max, value);
+  }
+  $('.chart-metric-label').textContent = metric.label;
+  $('#chartUnit').textContent = metric.unit;
+  $('#chartValue').textContent = format(points.at(-1)?.value, metric.digits);
+  $('#detailPeriod').textContent = `${points.length.toLocaleString()} samples in the last ${periods[state.hours]}`;
+  $('#chart').setAttribute('aria-label', metric.label + ' over the last ' + periods[state.hours]);
+  const placeholder = state.historyMessage || 'No samples in this period.';
+  $('#chartEmpty').classList.toggle('hidden', !!points.length);
+  $('#chartEmpty').textContent = points.length ? '' : placeholder;
+  $('#chartTrend').textContent = '';
+  $('#chartPoints').replaceChildren();
+  $('#gridLines').replaceChildren();
+  $('#yLabels').replaceChildren();
+  $('#xLabels').replaceChildren();
+  $('#chartLine').setAttribute('d', '');
+  $('#chartArea').setAttribute('d', '');
+  if (!points.length) return;
+  const padding = (max - min || 1) * 0.15;
+  const low = min - padding, high = max + padding;
+  const first = points[0], last = points.at(-1), span = last.time - first.time;
+  if (points.length > 1) {
+    const delta = last.value - first.value;
+    $('#chartTrend').textContent = (delta > 0 ? '+' : '') + format(delta, metric.digits) + ' ' + metric.unit;
+    $('#chartTrend').classList.toggle('falling', delta < 0);
+  }
+  const plot = chartSeries(points, first.time, span, low, high);
+  $('#chartLine').setAttribute('d', plot.line);
+  if (span) $('#chartArea').setAttribute('d', plot.line + ' L760,210 L0,210 Z');
+  function svgNode(tag, attrs, parent) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    parent.append(node);
+  }
+  svgNode('circle', {cx: plot.last[0], cy: plot.last[1], r: 3, class: 'chart-dot'}, $('#chartPoints'));
+  const axisFormat = new Intl.DateTimeFormat(undefined, span > 86400000
+    ? {month: 'short', day: 'numeric', timeZone: 'UTC'} : {hour: '2-digit', minute: '2-digit', timeZone: 'UTC'});
+  for (let i = 0; i < 3; i++) {
+    svgNode('line', {class: 'chart-grid-line', x1: 0, x2: 760, y1: i * 105, y2: i * 105}, $('#gridLines'));
+    $('#yLabels').append(element('span', '', format(high - (high - low) * i / 2, metric.digits)));
+    $('#xLabels').append(element('span', '', span || i === 1 ? axisFormat.format(first.time + span * i / 2) : ''));
+  }
+}
+
+function exportData(type) {
+  const headers = ['Bank', 'Module', 'Status', 'Recorded at', 'Temperature °C', 'Pressure hPa', 'Humidity %', 'Movement events', 'Light lux'];
+  const bank = state.banks.find(b => b.id === state.bankId);
+  const rows = state.modules.map(m => [bank.name, m.name, m.status, m.recordedAt, m.temperature, m.pressure, m.humidity, m.movement, m.light]);
+  const csv = type === 'csv';
+  const quote = value => '"' + String(value ?? '').replaceAll('"', '""') + '"';
+  const content = [headers, ...rows].map(row => csv ? row.map(quote).join(',') : row.join('  |  ')).join('\r\n');
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([content], {type: csv ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8'}));
+  link.download = `sensor-bank-${pad(bank.id)}.${type}`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  toast(`Exported ${rows.length} modules as ${type.toUpperCase()}.`);
+}
+
+$('#loginForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector('button');
+  button.disabled = true;
+  $('#loginError').textContent = '';
+  try {
+    const result = await api('/api/login', {email: $('#email').value, password: $('#password').value});
+    await showApp(result.email);
+  } catch (error) { $('#loginError').textContent = error.message; }
+  finally { button.disabled = false; }
+});
+async function logout() {
+  try { await api('/api/logout', {}); showLogin(); $('#email').focus(); }
+  catch (error) { toast(error.message); }
+}
+$('#logout').addEventListener('click', logout);
+$('#mobileLogout').addEventListener('click', logout);
+$('#mobileBank').addEventListener('change', event => loadBank(Number(event.target.value)));
+for (const button of $$('.theme-toggle')) button.addEventListener('click', () => {
+  const light = !document.body.classList.contains('light');
+  applyTheme(light);
+  localStorage.setItem('sensormon-theme', light ? 'light' : 'dark');
+});
+$('#search').addEventListener('input', renderModules);
+$('#searchShortcut').textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
+document.addEventListener('keydown', event => {
+  if (state.signedIn && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    $('#search').focus();
+  }
+});
+for (const button of $$('.view-button')) button.addEventListener('click', () => {
+  state.view = button.dataset.view;
+  for (const option of $$('.view-button')) {
+    option.classList.toggle('active', option === button);
+    option.setAttribute('aria-pressed', String(option === button));
+  }
+  renderModules();
+  if (state.view === 'map' && state.scope === 'all') refreshNetworkMap();
+});
+$('#mapScope').addEventListener('change', event => {
+  state.scope = event.target.value;
+  sensorMap.reset();
+  renderModules();
+  if (state.scope === 'all') refreshNetworkMap();
+});
+$('#metricSelect').addEventListener('change', event => { state.metric = event.target.value; drawChart(); });
+for (const button of $$('.chart-period button')) button.addEventListener('click', () => {
+  state.hours = Number(button.dataset.hours);
+  for (const option of $$('.chart-period button')) option.setAttribute('aria-pressed', String(option === button));
+  loadHistory(true);
+});
+$('#exportCsv').addEventListener('click', () => exportData('csv'));
+$('#exportText').addEventListener('click', () => exportData('txt'));
+$('#helpButton').addEventListener('click', () => toast('Select a bank and module to inspect readings. The dashboard refreshes every 15 seconds.'));
+
+const savedTheme = localStorage.getItem('sensormon-theme');
+applyTheme(savedTheme ? savedTheme === 'light' : matchMedia('(prefers-color-scheme: light)').matches);
+api('/api/session').then(session => session.authenticated ? showApp(session.email) : showLogin()).catch(showLogin);
+setInterval(() => {
+  if (!state.signedIn || document.hidden) return;
+  if (state.bankId === null) loadBanks();
+  else loadBank(state.bankId);
+}, 15000);
