@@ -3,3 +3,7 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+
+# Configurarea privata a nodului si certificatul CA al instalatiei
+/include/configuration.local.h
+/certificates/server-ca.pem
