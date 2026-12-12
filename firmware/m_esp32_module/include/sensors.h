@@ -22,28 +22,28 @@ inline const char *TAG = "LDR";
 inline adc_oneshot_unit_handle_t adc_handle = nullptr;
 
 // ######################################################## //
-//                      CITIRE LDR                         //
+//                      LDR READOUT                         //
 // ######################################################## //
 
-// Initializare ADC1 pe GPIO35
+// Initialize ADC1 on GPIO35.
 inline void LDR_Init(void)
 {
-    // Configurare citire ADC si calibrare (ESP-IDF>5);
+    // Configure ADC one-shot reads (ESP-IDF 5+).
     adc_oneshot_unit_init_cfg_t unit_cfg = {};
     unit_cfg.unit_id = ADC_UNIT_1;
 
-    // Verifica daca adc_oneshot functioneaza
+    // Check that the ADC unit can be initialized.
     ESP_ERROR_CHECK(adc_oneshot_new_unit(
         &unit_cfg,
         &adc_handle
     ));
 
-    // Canalul si atenuarea;
+    // Set channel attenuation and resolution.
     adc_oneshot_chan_cfg_t channel_cfg = {};
     channel_cfg.atten = ADC_ATTEN_DB_12;
     channel_cfg.bitwidth = ADC_BITWIDTH_12;
 
-    // verifica daca canalul&atenuarea a fost configurat corect;
+    // Check channel configuration.
     ESP_ERROR_CHECK(adc_oneshot_config_channel(
         adc_handle,
         LDR_CHANNEL,
@@ -53,12 +53,12 @@ inline void LDR_Init(void)
     ESP_LOGI(TAG, "LDR initializat pe GPIO35");
 }
 
-// Citim ADC si calculam media
+// Read the ADC and calculate the mean.
 inline int LDR_Read(void)
 {
     int32_t sum = 0;
 
-    // Face 16 samples;
+    // Take 16 samples.
     for (int i = 0; i < ADC_SAMPLES_LDR; i++)
     {
         int raw = 0;
@@ -72,24 +72,24 @@ inline int LDR_Read(void)
         sum += raw;
     }
 
-    // media aritmetica, 16 citiri adunate / nr de samples;
+    // Divide the sum by the sample count.
     return sum / ADC_SAMPLES_LDR;
 }
 
-// Configurare BMP280;
+// BMP280 configuration.
 constexpr gpio_num_t BMP280_SCL = GPIO_NUM_21;
 constexpr gpio_num_t BMP280_SDA = GPIO_NUM_22;
-constexpr uint16_t BMP280_ADDR = 0x77; // SD0 la GND: 0x76. SD0 la 3,3 V: 0x77.
+constexpr uint16_t BMP280_ADDR = 0x77; // SD0 at GND: 0x76. SD0 at 3.3 V: 0x77.
 
 constexpr int BMP280_SAMPLES = 16;
 
-// Registre BMP280;
+// BMP280 registers.
 constexpr uint8_t BMP280_REG_ID    = 0xD0;
 constexpr uint8_t BMP280_REG_CTRL  = 0xF4;
 constexpr uint8_t BMP280_REG_DATA  = 0xF7;
 constexpr uint8_t BMP280_REG_CALIB = 0x88;
 
-// Valori de configurare BMP280;
+// BMP280 register values.
 constexpr uint8_t BMP280_CHIP_ID = 0x58;
 constexpr uint8_t BMP280_CTRL_FORCED_X16 = 0xB5;
 
@@ -102,7 +102,7 @@ inline const char *BMP_TAG = "BMP280";
 inline i2c_master_bus_handle_t bmp_bus = nullptr;
 inline i2c_master_dev_handle_t bmp_dev = nullptr;
 
-// Coeficienti de calibratie;
+// Factory calibration coefficients.
 struct BMP280_Calibration {
     uint16_t T1;
     int16_t T2, T3;
@@ -113,7 +113,7 @@ struct BMP280_Calibration {
 
 inline BMP280_Calibration cal = {};
 
-// citim registri BMP280;
+// Read BMP280 registers.
 inline esp_err_t BMP280_ReadReg(uint8_t reg, uint8_t *data, size_t length)
 {
     return i2c_master_transmit_receive(
@@ -126,7 +126,7 @@ inline esp_err_t BMP280_ReadReg(uint8_t reg, uint8_t *data, size_t length)
     );
 }
 
-// Scriem registri BMP280;
+// Write BMP280 registers.
 inline esp_err_t BMP280_WriteReg(uint8_t reg, uint8_t value)
 {
     uint8_t data[2] = {reg, value};
@@ -139,7 +139,7 @@ inline esp_err_t BMP280_WriteReg(uint8_t reg, uint8_t value)
     );
 }
 
-// Convertim biti de calibratie;
+// Decode little-endian calibration data.
 inline uint16_t BMP280_U16(const uint8_t *p)
 {
     return static_cast<uint16_t>(static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8));
@@ -150,8 +150,8 @@ inline int16_t BMP280_S16(const uint8_t *p)
     return static_cast<int16_t>(BMP280_U16(p));
 }
 
-// Initializare I2C si a BMP280. Modul fortat revine singur in sleep dupa conversie.
-inline void BMP280_Init(void)
+// Initialize I2C and the BMP280. Forced mode returns to sleep after conversion.
+inline esp_err_t BMP280_Init(void)
 {
     i2c_master_bus_config_t bus_cfg = {};
 
@@ -161,9 +161,11 @@ inline void BMP280_Init(void)
     bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
     bus_cfg.glitch_ignore_cnt = 7;
 
-    ESP_ERROR_CHECK(i2c_new_master_bus(
-        &bus_cfg, &bmp_bus
-    ));
+    if (!bmp_bus) {
+        const esp_err_t result = i2c_new_master_bus(&bus_cfg, &bmp_bus);
+        if (result != ESP_OK)
+            return result;
+    }
 
     i2c_device_config_t dev_cfg = {};
 
@@ -171,29 +173,31 @@ inline void BMP280_Init(void)
     dev_cfg.device_address = BMP280_ADDR;
     dev_cfg.scl_speed_hz = BMP280_I2C_FREQ_HZ;
 
-    ESP_ERROR_CHECK(i2c_master_bus_add_device(
-        bmp_bus, &dev_cfg, &bmp_dev
-    ));
+    if (!bmp_dev) {
+        const esp_err_t result = i2c_master_bus_add_device(bmp_bus, &dev_cfg, &bmp_dev);
+        if (result != ESP_OK)
+            return result;
+    }
 
-    // Verificam senzor;
+    // Verify the chip ID.
     uint8_t id = 0;
 
-    ESP_ERROR_CHECK(BMP280_ReadReg(
-        BMP280_REG_ID, &id, 1
-    ));
+    esp_err_t result = BMP280_ReadReg(BMP280_REG_ID, &id, 1);
+    if (result != ESP_OK)
+        return result;
 
     if (id != BMP280_CHIP_ID) {
         ESP_LOGE(BMP_TAG,
                  "Identificator BMP280 nevalid: 0x%02X", id);
-        abort();
+        return ESP_ERR_NOT_SUPPORTED;
     }
 
-    // Citim si calibram registrele;
+    // Read the factory calibration registers.
     uint8_t b[24] = {};
 
-    ESP_ERROR_CHECK(BMP280_ReadReg(
-        BMP280_REG_CALIB, b, sizeof(b)
-    ));
+    result = BMP280_ReadReg(BMP280_REG_CALIB, b, sizeof(b));
+    if (result != ESP_OK)
+        return result;
 
     cal.T1 = BMP280_U16(&b[0]);
     cal.T2 = BMP280_S16(&b[2]);
@@ -211,19 +215,20 @@ inline void BMP280_Init(void)
 
     if (cal.P1 == 0) {
         ESP_LOGE(BMP_TAG, "Coeficienti de calibrare nevalizi");
-        abort();
+        return ESP_ERR_INVALID_RESPONSE;
     }
 
     ESP_LOGI(BMP_TAG, "BMP280 initializat pe SDA=22 SCL=21");
+    return ESP_OK;
 }
 
-// Citim o masuratoare compensata;
+// Read one compensated measurement.
 inline esp_err_t BMP280_Read(float *temperature, float *pressure)
 {
     if (temperature == nullptr || pressure == nullptr)
         return ESP_ERR_INVALID_ARG;
 
-    // Temperature x16, pressure x16, in mod fortat;
+    // Use x16 oversampling for temperature and pressure in forced mode.
     // osrs_t=101, osrs_p=101, mode=01
     esp_err_t err = BMP280_WriteReg(
         BMP280_REG_CTRL,
@@ -233,7 +238,7 @@ inline esp_err_t BMP280_Read(float *temperature, float *pressure)
     if (err != ESP_OK)
         return err;
 
-    // Lasam timp ca sa se termine conversia;
+    // Allow the conversion to finish.
     vTaskDelay(pdMS_TO_TICKS(BMP280_CONVERSION_MS));
 
     uint8_t data[6] = {};
@@ -260,7 +265,7 @@ inline esp_err_t BMP280_Read(float *temperature, float *pressure)
     if (adc_T == ADC_INVALID || adc_P == ADC_INVALID)
         return ESP_ERR_INVALID_RESPONSE;
 
-    // Compensatie a temperaturi, conofrm Bosch;
+    // Apply Bosch temperature compensation.
     double v1 =(adc_T / 16384.0 - cal.T1 / 1024.0) * cal.T2;
 
     double v2 = (adc_T / 131072.0 - cal.T1 / 8192.0);
@@ -271,7 +276,7 @@ inline esp_err_t BMP280_Read(float *temperature, float *pressure)
 
     *temperature = static_cast<float>(t_fine / 5120.0);
 
-    // Compensare de presiune (Bosch)
+    // Apply Bosch pressure compensation.
     v1 = t_fine / 2.0 - 64000.0;
 
     v2 = v1 * v1 * cal.P6 / 32768.0;
@@ -299,7 +304,7 @@ inline esp_err_t BMP280_Read(float *temperature, float *pressure)
     return ESP_OK;
 }
 
-// Citeste de 16 ori si calculeaza mediile, 16 samples;
+// Average 16 measurements.
 inline esp_err_t BMP280_ReadAverage(float *temperature, float *pressure)
 {
     if (temperature == nullptr || pressure == nullptr)
@@ -334,14 +339,14 @@ inline esp_err_t BMP280_ReadAverage(float *temperature, float *pressure)
 }
 
 // ######################################################## //
-//                      CITIRE SR602                       //
+//                      SR602 READOUT                       //
 // ######################################################## //
 
 constexpr gpio_num_t SR602_PIN = GPIO_NUM_27;
 
 inline const char *SR602_TAG = "SR602";
 
-// Initializare GPIO27 ca intrare digitala
+// Configure GPIO27 as a digital input.
 inline void SR602_Init(void)
 {
     gpio_config_t io_cfg = {};
@@ -357,14 +362,14 @@ inline void SR602_Init(void)
     ESP_LOGI(SR602_TAG, "SR602 initializat pe GPIO27");
 }
 
-// Citire stare digitala
+// Read the PIR output level.
 inline int SR602_Read(void)
 {
     return gpio_get_level(SR602_PIN);
 }
 
 // ######################################################## //
-//                      CITIRE AHT20                       //
+//                      AHT20 READOUT                       //
 // ######################################################## //
 
 constexpr uint16_t AHT20_ADDR = 0x38;
@@ -379,7 +384,7 @@ constexpr uint8_t AHT20_STATUS_CALIBRATED = 0x08;
 inline const char *AHT_TAG = "AHT20";
 inline i2c_master_dev_handle_t aht_dev = nullptr;
 
-// Calcul CRC-8 pentru verificarea datelor
+// Calculate the CRC-8 of a reading.
 inline uint8_t AHT20_CRC8(const uint8_t *data, size_t length)
 {
     uint8_t crc = 0xFF;
@@ -408,7 +413,7 @@ inline esp_err_t AHT20_ReadStatus(uint8_t *status)
     if (aht_dev == nullptr)
         return ESP_ERR_INVALID_STATE;
 
-    // Citim octetul de status al AHT20
+    // Read the AHT20 status byte.
     return i2c_master_receive(
         aht_dev,
         status,
@@ -417,14 +422,14 @@ inline esp_err_t AHT20_ReadStatus(uint8_t *status)
     );
 }
 
-// Initializare AHT20 pe aceeasi magistrala cu BMP280
+// Initialize the AHT20 on the shared BMP280 bus.
 
 inline esp_err_t AHT20_Init(void)
 {
     if (bmp_bus == nullptr)
         return ESP_ERR_INVALID_STATE;
 
-    // Verificam daca AHT20 raspunde la 0x38
+    // Probe the AHT20 at address 0x38.
     esp_err_t err = i2c_master_probe(
         bmp_bus, AHT20_ADDR, AHT20_I2C_TIMEOUT_MS
     );
@@ -437,7 +442,7 @@ inline esp_err_t AHT20_Init(void)
         return err;
     }
 
-    // Adaugam AHT20 la magistrala existenta
+    // Attach the AHT20 to the existing bus.
     i2c_device_config_t dev_cfg = {};
     dev_cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
     dev_cfg.device_address = AHT20_ADDR;
@@ -450,7 +455,7 @@ inline esp_err_t AHT20_Init(void)
     if (err != ESP_OK)
         return err;
 
-    // Timp de stabilizare dupa alimentare
+    // Allow the sensor to stabilize after power-on.
     vTaskDelay(pdMS_TO_TICKS(150));
 
     uint8_t status = 0;
@@ -497,13 +502,13 @@ inline esp_err_t AHT20_Init(void)
     return ESP_OK;
 }
 
-// Citire individuala umiditate
+// Read one humidity sample.
 inline esp_err_t AHT20_Read(float *humidity)
 {
     if (humidity == nullptr)
         return ESP_ERR_INVALID_ARG;
 
-    // Comanda de declansare a masurarii
+    // Start a measurement.
     uint8_t measure_cmd[3] = {0xAC, 0x33, 0x00};
 
     esp_err_t err = i2c_master_transmit(
@@ -516,7 +521,7 @@ inline esp_err_t AHT20_Read(float *humidity)
     if (err != ESP_OK)
         return err;
 
-    // Asteptam finalizarea conversiei
+    // Wait for the conversion.
     vTaskDelay(pdMS_TO_TICKS(AHT20_CONVERSION_MS));
 
     uint8_t data[7] = {};
@@ -531,21 +536,21 @@ inline esp_err_t AHT20_Read(float *humidity)
     if (err != ESP_OK)
         return err;
 
-    // Verificam bitul BUSY
+    // Check the BUSY bit.
     if (data[0] & 0x80)
         return ESP_ERR_INVALID_STATE;
 
-    // Verificam CRC-ul celor 6 octeti de date
+    // Verify the CRC of the six data bytes.
     if (AHT20_CRC8(data, 6) != data[6])
         return ESP_ERR_INVALID_RESPONSE;
 
-    // Extragem valoarea bruta pe 20 biti
+    // Extract the 20-bit raw humidity value.
     uint32_t raw_humidity =
         (static_cast<uint32_t>(data[1]) << 12) |
         (static_cast<uint32_t>(data[2]) << 4) |
         (static_cast<uint32_t>(data[3]) >> 4);
 
-    // Conversie in umiditate relativa (%RH)
+    // Convert the result to relative humidity (%RH).
     *humidity = static_cast<float>(
         (raw_humidity * 100.0) / 1048576.0
     );
@@ -553,7 +558,7 @@ inline esp_err_t AHT20_Read(float *humidity)
     return ESP_OK;
 }
 
-// Media aritmetica a 16 masuratori
+// Average 16 humidity measurements.
 inline esp_err_t AHT20_ReadAverage(float *humidity)
 {
     if (humidity == nullptr)

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <optional>
 
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
@@ -27,9 +28,9 @@ namespace telemetry {
 struct Sample {
     float temperature;
     float pressure;
-    float humidity;
+    std::optional<float> humidity;
     double light;
-    unsigned movement;
+    std::optional<unsigned> movement;
     int64_t measured_us;
 };
 
@@ -88,7 +89,7 @@ inline bool init()
 inline bool ready()
 {
     if (!(xEventGroupGetBits(wifi_events) & HAS_IP)) {
-        // Mai incercam la urmatoarea runda daca hotspotul lipseste.
+        // Retry on the next network cycle if the hotspot is unavailable.
         esp_wifi_connect();
         if (!(xEventGroupWaitBits(wifi_events, HAS_IP, pdFALSE, pdTRUE,
                                   pdMS_TO_TICKS(config::WIFI_WAIT_MS)) & HAS_IP))
@@ -103,7 +104,7 @@ inline bool ready()
         }
         sntp_started = true;
     }
-    // TLS verifica si perioada certificatului. Nu trimitem cu ceasul nesincronizat.
+    // TLS validates certificate dates. Wait for the clock to synchronize.
     if (!clock_synced) {
         clock_synced = esp_netif_sntp_sync_wait(pdMS_TO_TICKS(config::WIFI_WAIT_MS)) == ESP_OK &&
                        std::time(nullptr) >= 1704067200;
@@ -113,16 +114,57 @@ inline bool ready()
     return clock_synced;
 }
 
-inline int post(const char *path, const char *body)
+inline void stop()
 {
-    char url[sizeof(config::SERVER_URL) + 32];
+    if (sntp_started)
+        esp_netif_sntp_deinit();
+    ESP_ERROR_CHECK(esp_wifi_stop());
+}
+
+struct ResponseBody {
+    // At most 20 commands are returned by SensorMon. Reject oversized responses.
+    char data[4096]{};
+    size_t size = 0;
+    bool overflow = false;
+};
+
+inline esp_err_t collect_body(esp_http_client_event_t *event)
+{
+    if (event->event_id != HTTP_EVENT_ON_DATA || event->data_len <= 0)
+        return ESP_OK;
+
+    auto &body = *static_cast<ResponseBody *>(event->user_data);
+    const auto size = static_cast<size_t>(event->data_len);
+    if (size >= sizeof(body.data) - body.size) {
+        body.overflow = true;
+        return ESP_OK;
+    }
+    if (!body.overflow) {
+        std::memcpy(body.data + body.size, event->data, size);
+        body.size += size;
+        body.data[body.size] = '\0';
+    }
+    return ESP_OK;
+}
+
+inline int request(esp_http_client_method_t method, const char *path,
+                   const char *body = nullptr, ResponseBody *response = nullptr)
+{
+    char url[sizeof(config::SERVER_URL) + 64];
     const int count = std::snprintf(url, sizeof(url), "%s%s", config::SERVER_URL, path);
     if (count < 0 || count >= static_cast<int>(sizeof(url)))
         return 0;
 
     esp_http_client_config_t options{};
     options.url = url;
-    options.method = HTTP_METHOD_POST;
+    options.method = method;
+    if (response) {
+        response->data[0] = '\0';
+        response->size = 0;
+        response->overflow = false;
+        options.event_handler = collect_body;
+        options.user_data = response;
+    }
     options.timeout_ms = config::HTTP_TIMEOUT_MS;
     options.disable_auto_redirect = true;
 #ifdef SENSORMON_HAS_LOCAL_CA
@@ -135,19 +177,26 @@ inline int post(const char *path, const char *body)
         return 0;
 
     const bool device_auth = config::SERVER_AUTH == config::ServerAuth::DeviceId;
-    esp_err_t result = esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_err_t result = body ? esp_http_client_set_header(client, "Content-Type", "application/json") : ESP_OK;
     if (result == ESP_OK)
         result = esp_http_client_set_header(client, device_auth ? "X-Sensor-ID" : "X-Sensor-Key",
                                             device_auth ? config::DEVICE_ID : config::SERVER_KEY);
-    if (result == ESP_OK)
+    if (result == ESP_OK && body)
         result = esp_http_client_set_post_field(client, body, std::strlen(body));
     if (result == ESP_OK)
         result = esp_http_client_perform(client);
-    const int status = result == ESP_OK ? esp_http_client_get_status_code(client) : 0;
+    const bool complete = !response ||
+        (!response->overflow && esp_http_client_is_complete_data_received(client));
+    const int status = result == ESP_OK && complete ? esp_http_client_get_status_code(client) : 0;
     if (result != ESP_OK)
         ESP_LOGW(TAG, "Cererea HTTPS a esuat: %s", esp_err_to_name(result));
     esp_http_client_cleanup(client);
     return status;
+}
+
+inline int post(const char *path, const char *body)
+{
+    return request(HTTP_METHOD_POST, path, body);
 }
 
 inline bool upload(const Sample &sample)
@@ -162,16 +211,23 @@ inline bool upload(const Sample &sample)
     if (config::SEND_LOCATION)
         std::snprintf(gps, sizeof(gps), "%.6f,%.6f", config::LATITUDE, config::LONGITUDE);
 
-    // Data este a capturii, chiar daca modulul a asteptat reconectarea.
+    // Keep the capture time even after a delayed Wi-Fi reconnection.
     const std::time_t epoch = std::time(nullptr) - (esp_timer_get_time() - sample.measured_us) / 1000000;
     std::tm utc{};
     char timestamp[24];
     if (!gmtime_r(&epoch, &utc) || !std::strftime(timestamp, sizeof(timestamp), "%Y-%m-%dT%H:%M:%SZ", &utc))
         return false;
+    // Send JSON null for unfitted sensors or a failed optional measurement.
+    char humidity[24] = "null";
+    char movement[24] = "null";
+    if (sample.humidity)
+        std::snprintf(humidity, sizeof(humidity), "%.2f", *sample.humidity);
+    if (sample.movement)
+        std::snprintf(movement, sizeof(movement), "%u", *sample.movement);
     char measure[160];
-    const int size = std::snprintf(measure, sizeof(measure), "%.2f,%.2f,%.2f,%u,%.2f",
-                                   sample.temperature, sample.pressure, sample.humidity,
-                                   sample.movement, sample.light);
+    const int size = std::snprintf(measure, sizeof(measure), "%.2f,%.2f,%s,%s,%.2f",
+                                   sample.temperature, sample.pressure, humidity,
+                                   movement, sample.light);
     if (size < 0 || size >= static_cast<int>(sizeof(measure)))
         return false;
     const bool device_auth = config::SERVER_AUTH == config::ServerAuth::DeviceId;

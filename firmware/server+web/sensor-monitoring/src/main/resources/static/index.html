@@ -7,7 +7,9 @@
   <title>ξensorMon · Sensor network</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2388e5d1'/%3E%3Ctext x='8' y='24' font-size='25' fill='%23102a2a'%3E%CE%BE%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
+  <script defer src="/workspace-text.js"></script>
   <script defer src="/map.js"></script>
+  <link rel="stylesheet" href="/workspace.css">
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -15,7 +17,7 @@
     <div class="login-art" aria-hidden="true">
       <div class="art-copy">
         <span class="art-label">ξensorMon / Sensor network</span>
-        <h2>Every signal,<br>in one place.</h2>
+        <h2 data-t="loginArt">Every signal in one place.</h2>
       </div>
       <div class="radar">
         <div class="radar-grid"></div><div class="radar-sweep"></div>
@@ -27,128 +29,187 @@
     <div class="login-panel">
       <div class="login-top">
         <span class="brand"><span class="brand-mark" aria-hidden="true">ξ</span>ξensorMon</span>
-        <button class="icon-button theme-toggle" id="loginTheme" aria-label="Toggle color theme" title="Toggle color theme">◐</button>
+        <button class="icon-button theme-toggle" id="loginTheme" data-label="toggleTheme" aria-label="Toggle color theme" title="Toggle color theme">◐</button>
       </div>
       <div class="login-form-wrap">
-        <h1 id="loginTitle">Sign in to your workspace.</h1>
-        <p class="muted">Access your sensor banks and module readings.</p>
+        <h1 id="loginTitle" data-t="signInTitle">Sign in to your workspace.</h1>
+        <p class="muted" data-t="signInDescription">Access your sensor banks and module readings.</p>
         <form id="loginForm">
-          <label for="email">Email address</label>
+          <label for="email" data-t="email">Email address</label>
           <input type="email" id="email" placeholder="you@example.com" required autocomplete="username">
-          <label for="password">Password</label>
-          <input type="password" id="password" placeholder="Enter your password" required autocomplete="current-password">
-          <button class="primary-button full" type="submit">Sign in <span aria-hidden="true">→</span></button>
+          <label for="password" data-t="password">Password</label>
+          <input type="password" id="password" data-placeholder="enterPassword" placeholder="Enter your password" required autocomplete="current-password">
+          <button class="primary-button full" type="submit" data-t="signIn">Sign in <span aria-hidden="true">→</span></button>
           <div id="loginError" class="error-message" role="alert"></div>
         </form>
-        <details class="demo-note" open>
-          <summary>Demo access</summary>
-          <dl><dt>Email</dt><dd>admin@sensornet.local</dd><dt>Password</dt><dd>SensorNet2026!</dd></dl>
-        </details>
+        <form id="otpForm" class="hidden">
+          <label for="otpCode" data-t="code">Email code</label>
+          <input id="otpCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code">
+          <div class="toolbar"><button class="primary-button" data-t="verify">Verify</button><button type="button" class="secondary-button" id="cancelOtp" data-t="back">Back</button></div>
+          <div id="otpError" class="error-message" role="alert"></div>
+        </form>
       </div>
       <div class="credits">Student project by <a href="https://github.com/ANTzacalie">Mihalcea Catalin Antonio</a> and <a href="https://github.com/TheMarioGamer2005">Mitrache Cristian Mario</a></div>
     </div>
   </section>
 
+
   <div id="app" class="app-shell hidden">
-    <a class="skip-link" href="#overview">Skip to overview</a>
-    <aside class="sidebar">
-      <span class="brand"><span class="brand-mark" aria-hidden="true">ξ</span>ξensorMon</span>
-      <a class="overview-link" href="#overview"><span aria-hidden="true">▦</span> Overview</a>
-      <div class="side-section-head">Sensor banks <span class="bank-count">—</span></div>
-      <nav id="bankNav" class="bank-nav" aria-label="Sensor banks"></nav>
-      <div class="profile">
-        <div><small>Signed in as</small><span id="profileEmail"></span></div>
-        <button id="logout" class="secondary-button logout-button">Sign out</button>
-      </div>
+    <aside class="sidebar" id="sidebar">
+      <div class="side-brand"><span class="brand"><span class="brand-mark" aria-hidden="true">ξ</span><span class="side-text">ξensorMon</span></span></div>
+      <nav class="workspace-nav" data-label="navigation">
+        <button type="button" class="workspace-link" data-page="main" data-label="mainView"><span aria-hidden="true">▦</span><span class="side-text" data-t="mainView"></span></button>
+        <button type="button" class="workspace-link" data-page="bank" data-label="bankView"><span aria-hidden="true">▤</span><span class="side-text" data-t="bankView"></span></button>
+        <button type="button" class="workspace-link" id="settingsButton" data-label="settings"><span aria-hidden="true">⚙</span><span class="side-text" data-t="settings"></span></button>
+      </nav>
+      <div class="side-section-head"><span class="side-text" data-t="banks"></span><span class="bank-count">0</span></div>
+      <nav id="bankNav" class="bank-nav" data-label="banks"></nav>
+      <div class="profile"><div class="side-text"><small data-t="signedIn"></small><span id="profileEmail"></span></div>
+        <button id="logout" type="button" class="secondary-button logout-button" data-label="signOut">↪ <span class="side-text" data-t="signOut"></span></button></div>
     </aside>
     <main class="main-content">
       <header class="topbar">
-        <div class="breadcrumbs">Workspace <span>/</span> <b id="crumbBank">Overview</b></div>
-        <select id="mobileBank" class="mobile-control" aria-label="Select sensor bank"></select>
+        <div class="toolbar">
+          <button type="button" id="sidebarToggle" class="icon-button" aria-controls="sidebar" data-label="toggleSidebar">☰</button>
+          <div class="breadcrumbs"><span data-t="workspace"></span> / <b id="crumbBank"></b></div>
+        </div>
         <div class="top-actions">
-          <span id="syncState" class="live-indicator" role="status">Connecting</span>
-          <button class="icon-button theme-toggle" title="Toggle color theme" aria-label="Toggle color theme">◐</button>
-          <button class="icon-button" id="helpButton" title="About this dashboard" aria-label="About this dashboard">?</button>
-          <button id="mobileLogout" class="mobile-control secondary-button">Sign out</button>
+          <select id="mobileBank" class="mobile-control" data-label="bankPicker"></select>
+          <button type="button" class="mobile-control icon-button" data-mobile-page data-label="bankView">▤</button>
+          <button type="button" class="mobile-control icon-button" data-mobile-settings data-label="settings">⚙</button>
+          <span id="syncState" class="live-indicator" role="status"></span>
+          <button type="button" class="icon-button theme-toggle" data-label="toggleTheme">◐</button>
         </div>
       </header>
       <div class="page-content">
-        <section class="welcome-row" id="overview" tabindex="-1">
-          <div><p class="eyebrow"><span id="weekday"></span> · <span id="today"></span></p><h1>Sensor command center.</h1><p class="muted" id="subtitle">Latest readings from the selected bank.</p></div>
-          <div class="header-actions">
-            <button class="secondary-button" id="exportText">Export TXT</button>
-            <button class="primary-button" id="exportCsv"><span aria-hidden="true">↓</span> Export CSV</button>
+        <header class="workspace-heading">
+          <div><p id="today" class="eyebrow"></p><h1 id="pageTitle" data-t="mainView"></h1></div>
+          <div class="toolbar">
+            <label class="export-scope"><span class="sr-only" data-t="exportScope"></span><select id="exportScope"><option value="bank" data-t="thisBank"></option><option value="all" data-t="allBanks"></option></select></label>
+            <button type="button" class="secondary-button" id="exportText" data-t="exportTxt" ></button><button type="button" class="primary-button" id="exportCsv" data-t="exportCsv" ></button>
           </div>
-        </section>
-        <section class="summary-grid" aria-label="Bank summary">
-          <article class="summary-card"><h2>Total modules</h2><strong id="totalModules">—</strong><small>In this bank</small></article>
-          <article class="summary-card"><h2>Online now</h2><strong id="onlineModules">—</strong><small>Connected modules</small></article>
-          <article class="summary-card"><h2>Avg. temperature</h2><strong id="avgTemp">—</strong><small>Latest readings</small></article>
-          <article class="summary-card"><h2>Movement</h2><strong id="movementCount">—</strong><small>Events in latest readings</small></article>
-        </section>
-        <section class="sensor-section">
-          <div class="section-heading">
-            <div><h2>Sensor modules <span class="heading-count" id="moduleCount">—</span></h2><p class="muted">Select a module to inspect its readings.</p></div>
-            <div class="list-tools">
-              <label class="search-box"><span class="search-icon" aria-hidden="true"></span><input id="search" aria-label="Search modules" placeholder="Search modules…" type="search"><kbd id="searchShortcut">Ctrl K</kbd></label>
-              <div class="view-switch" role="group" aria-label="Module view">
-                <button class="view-button active" data-view="grid" aria-pressed="true" aria-label="Grid view" title="Grid view">▦</button>
-                <button class="view-button" data-view="list" aria-pressed="false" aria-label="List view" title="List view">☷</button>
-                <button class="view-button" data-view="map" aria-pressed="false" aria-label="Map view" title="Map view">⌖</button>
+        </header>
+        <div id="mainView">
+          <div class="sensor-workspace">
+            <div class="sensor-main">
+              <div class="sensor-overview">
+                <section id="detailSection" class="workspace-card readings-card">
+                  <header class="panel-head"><div><h2 id="detailName"></h2><span id="detailStatus" class="online-pill"></span></div>
+                    <div class="toolbar"><button type="button" class="secondary-button admin-only hidden" id="toggleModule" data-t="disconnect" ></button><button type="button" class="icon-button" data-expand="detailSection" data-label="expand" aria-label="Expand">⤢</button><button type="button" class="icon-button close-expanded" data-close-expand data-label="close" aria-label="Close">×</button></div></header>
+                  <dl class="facts" id="sensorReadings"><div><dt data-t="temperature"></dt><dd data-value="temperature">—</dd></div><div><dt data-t="pressure"></dt><dd data-value="pressure">—</dd></div><div><dt data-t="humidity"></dt><dd data-value="humidity">—</dd></div><div><dt data-t="movement"></dt><dd data-value="movement">—</dd></div><div><dt data-t="light"></dt><dd data-value="light">—</dd></div></dl>
+                </section>
+                <section class="map-view workspace-card" id="sensorMapPanel">
+      <header class="panel-head"><div><h2 data-t="map"></h2><small data-map="title"></small> <small data-map="count"></small></div>
+      <div class="toolbar"><button type="button" class="map-control" data-map="fit" data-t="fit"></button><button type="button" class="map-control" data-map="zoom-out" data-label="zoomOut">−</button><span data-map="zoom-level"></span><button type="button" class="map-control" data-map="zoom-in" data-label="zoomIn">+</button><button type="button" class="icon-button" data-expand="sensorMapPanel" data-label="expand" aria-label="Expand">⤢</button><button type="button" class="icon-button close-expanded" data-close-expand data-label="close" aria-label="Close">×</button></div></header>
+      <div class="map-canvas" data-map="canvas"><div class="map-tiles" data-map="tiles"></div><div class="map-markers" data-map="markers"></div>
+      <div class="map-empty" data-map="empty" data-t="noLocation"></div><div class="map-attribution">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a></div></div>
+
+    </section>
               </div>
+              <section id="sensorChart" class="workspace-card history-card">
+      <header class="panel-head"><div><h2 data-t="history"></h2><p class="muted chart-caption" data-chart="caption"></p></div>
+        <div class="toolbar"><select id="sensorChartMetric" data-label="metric"><option value="temperature" data-t="temperature"></option><option value="pressure" data-t="pressure"></option><option value="humidity" data-t="humidity"></option><option value="movement" data-t="movement"></option><option value="light" data-t="light"></option></select><div class="chart-period toolbar" data-label="period" role="group"><button data-hours="24" aria-pressed="true" data-t="hours24"></button><button data-hours="168" aria-pressed="false" data-t="days7"></button><button data-hours="720" aria-pressed="false" data-t="days30"></button></div><button type="button" class="icon-button" data-expand="sensorChart" data-label="expand" aria-label="Expand">⤢</button><button type="button" class="icon-button close-expanded" data-close-expand data-label="close" aria-label="Close">×</button></div></header>
+      <div class="plot">
+        <div class="plot-axis" data-chart="y"></div>
+        <svg data-chart="svg" viewBox="0 0 760 210" preserveAspectRatio="none" role="img"></svg>
+        <p class="plot-empty" data-chart="empty" role="status"></p>
+        <output class="plot-probe hidden" data-chart="probe"></output>
+      </div>
+      <div class="plot-time" data-chart="x"></div><div class="series-legend" data-chart="legend"></div>
+    </section>
+              <section class="workspace-card extended-card" id="extendedInfo"><header class="panel-head"><h2 data-t="extended"></h2><div class="toolbar"><button type="button" class="icon-button" data-expand="extendedInfo" data-label="expand" aria-label="Expand">⤢</button><button type="button" class="icon-button close-expanded" data-close-expand data-label="close" aria-label="Close">×</button></div></header>
+                <dl class="facts" id="sensorFacts"><div><dt data-t="ping"></dt><dd data-value="ping">—</dd></div><div><dt data-t="distance"></dt><dd data-value="distance">—</dd></div><div><dt data-t="position"></dt><dd data-value="position">—</dd></div><div><dt data-t="lastSample"></dt><dd data-value="lastSample">—</dd></div><div><dt data-t="bank"></dt><dd data-value="bank">—</dd></div><div><dt data-t="sensorNumber"></dt><dd data-value="sensorNumber">—</dd></div></dl>
+              </section>
+              <section class="workspace-card comments-card" id="moduleComments"><header class="panel-head"><h2 data-t="comments"></h2><div class="toolbar"><button type="button" class="icon-button" data-expand="moduleComments" data-label="expand" aria-label="Expand">⤢</button><button type="button" class="icon-button close-expanded" data-close-expand data-label="close" aria-label="Close">×</button></div></header>
+      <form class="comment-form"><label class="sr-only" for="moduleCommentsInput" data-t="comment"></label><textarea id="moduleCommentsInput" rows="2" maxlength="2000" required data-placeholder="commentPlaceholder"></textarea><button class="primary-button" data-t="postComment"></button></form>
+      <ul class="comment-feed" aria-live="polite"></ul>
+    </section>
             </div>
-          </div>
-          <div id="moduleGrid" class="module-grid"></div>
-          <p id="emptyState" class="empty-state hidden" role="status">No modules match your search.</p>
-          <div id="mapView" class="map-view hidden">
-            <div class="map-toolbar">
-              <div><b id="mapBankTitle"></b><small id="mapLocationCount"></small></div>
-              <div class="map-actions">
-                <select id="mapScope" aria-label="Map sensor scope"><option value="bank">This bank</option><option value="all">All banks</option></select>
-                <button id="mapFit" class="map-control">Fit all</button>
-                <button id="mapZoomOut" class="map-control" aria-label="Zoom out">−</button><span id="mapZoomLevel">13</span><button id="mapZoomIn" class="map-control" aria-label="Zoom in">+</button>
-              </div>
-            </div>
-            <div id="mapCanvas" class="map-canvas">
-              <div id="mapTiles" class="map-tiles"></div><div id="mapMarkers" class="map-markers"></div>
-              <div id="mapEmpty" class="map-empty hidden">No modules with a location in this view.</div>
-              <div class="map-attribution">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors</div>
-            </div>
-            <div class="map-legend"><span>Online</span><span>Offline</span></div>
-          </div>
-        </section>
-        <section id="detailSection" class="detail-section hidden" tabindex="-1" aria-labelledby="detailName">
-          <div class="detail-heading">
-            <div><p class="eyebrow">Module <span id="detailNumber"></span> / <span id="detailBank"></span></p><h2><span id="detailName"></span> <span id="detailStatus" class="online-pill"></span></h2><p class="muted" id="detailPeriod"></p></div>
-            <select id="metricSelect" aria-label="Chart metric"><option value="temperature">Temperature · °C</option><option value="humidity">Humidity · %</option><option value="pressure">Pressure · hPa</option><option value="light">Light · lux</option></select>
-          </div>
-          <div class="chart-layout">
-            <div class="chart-card">
-              <div class="chart-top">
-                <div><span class="eyebrow chart-metric-label"></span><div class="chart-value"><span id="chartValue"></span> <small id="chartUnit"></small> <span id="chartTrend" class="trend"></span></div></div>
-                <div class="chart-period" role="group" aria-label="History period"><button data-hours="24" aria-pressed="true">24H</button><button data-hours="168" aria-pressed="false">7D</button><button data-hours="720" aria-pressed="false">30D</button></div>
-              </div>
-              <div class="chart-wrap">
-                <div class="y-labels" id="yLabels"></div>
-                <svg id="chart" viewBox="0 0 760 210" preserveAspectRatio="none" role="img" aria-label="Sensor history chart">
-                  <defs><linearGradient id="chartFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".26"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
-                  <g id="gridLines"></g><path id="chartArea" fill="url(#chartFill)"/><path id="chartLine" fill="none" stroke="currentColor" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/><g id="chartPoints"></g>
-                </svg>
-                <span id="chartEmpty" class="chart-empty hidden" role="status"></span>
-              </div>
-              <div class="x-labels" id="xLabels"></div>
-            </div>
-            <aside class="readings-card">
-              <h3>Latest readings</h3>
-              <dl><dt>Temperature</dt><dd id="readingTemp"></dd><dt>Pressure</dt><dd id="readingPressure"></dd><dt>Humidity</dt><dd id="readingHumidity"></dd><dt>Movement</dt><dd id="readingMovement"></dd><dt>Light level</dt><dd id="readingLight"></dd></dl>
-              <p class="last-updated">Last sample <span id="lastSync"></span></p>
+            <aside class="workspace-card sensor-roster">
+              <header class="panel-head"><h2 data-t="modules"></h2><span class="heading-count" id="moduleCount">0</span></header>
+              <div class="roster-filters"><select id="globalMetric" data-label="metric"><option value="temperature" data-t="temperature"></option><option value="pressure" data-t="pressure"></option><option value="humidity" data-t="humidity"></option><option value="movement" data-t="movement"></option><option value="light" data-t="light"></option></select><input id="search" type="search" data-label="search" data-placeholder="search"></div>
+              <div id="moduleGrid" class="module-grid"></div><p id="emptyState" class="muted hidden" data-t="noModules"></p>
             </aside>
           </div>
-        </section>
-        <footer class="credits">ξensorMon · Student project by <a href="https://github.com/ANTzacalie">Mihalcea Catalin Antonio</a> and <a href="https://github.com/TheMarioGamer2005">Mitrache Cristian Mario</a></footer>
+        </div>
+        <div id="bankView" class="hidden">
+          <div class="bank-overview">
+            <section id="bankInfo" class="workspace-card readings-card">
+              <header class="panel-head"><h2 id="bankName"></h2><div class="toolbar"><button type="button" class="icon-button" data-expand="bankInfo" data-label="expand" aria-label="Expand">⤢</button><button type="button" class="icon-button close-expanded" data-close-expand data-label="close" aria-label="Close">×</button></div></header>
+              <dl class="facts" id="bankFacts"><div><dt data-t="modules"></dt><dd data-value="modules">—</dd></div><div><dt data-t="online"></dt><dd data-value="online">—</dd></div><div><dt data-t="ping"></dt><dd data-value="ping">—</dd></div><div><dt data-t="position"></dt><dd data-value="position">—</dd></div><div><dt data-t="distance"></dt><dd data-value="distance">—</dd></div><div><dt data-t="lastSample"></dt><dd data-value="lastSample">—</dd></div></dl>
+              <p class="muted bank-position-note" data-t="estimatedCenter"></p>
+              <div class="toolbar bank-actions">
+                <button type="button" class="primary-button" id="syncBank" data-t="syncBank" ></button><button type="button" class="secondary-button admin-only hidden" id="resetBank" data-t="resetBank" ></button><button type="button" class="secondary-button admin-only hidden" id="toggleBank" data-t="disconnectBank" ></button>
+              </div>
+            </section>
+            <section class="map-view workspace-card" id="bankMapPanel">
+      <header class="panel-head"><div><h2 data-t="map"></h2><small data-map="title"></small> <small data-map="count"></small></div>
+      <div class="toolbar"><select id="mapScope" data-label="mapScope"><option value="bank" data-t="thisBank"></option><option value="all" data-t="allBanks"></option></select><button type="button" class="map-control" data-map="fit" data-t="fit"></button><button type="button" class="map-control" data-map="zoom-out" data-label="zoomOut">−</button><span data-map="zoom-level"></span><button type="button" class="map-control" data-map="zoom-in" data-label="zoomIn">+</button><button type="button" class="icon-button" data-expand="bankMapPanel" data-label="expand" aria-label="Expand">⤢</button><button type="button" class="icon-button close-expanded" data-close-expand data-label="close" aria-label="Close">×</button></div></header>
+      <div class="map-canvas" data-map="canvas"><div class="map-tiles" data-map="tiles"></div><div class="map-markers" data-map="markers"></div>
+      <div class="map-empty" data-map="empty" data-t="noLocation"></div><div class="map-attribution">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a></div></div>
+      <details class="position-list"><summary data-t="positions"></summary><ul id="positionList"></ul></details>
+    </section>
+          </div>
+          <section id="bankChart" class="workspace-card history-card">
+      <header class="panel-head"><div><h2 data-t="bankHistory"></h2><p class="muted chart-caption" data-chart="caption"></p></div>
+        <div class="toolbar"><select id="bankChartMetric" data-label="metric"><option value="temperature" data-t="temperature"></option><option value="pressure" data-t="pressure"></option><option value="humidity" data-t="humidity"></option><option value="movement" data-t="movement"></option><option value="light" data-t="light"></option></select><button type="button" class="icon-button" data-expand="bankChart" data-label="expand" aria-label="Expand">⤢</button><button type="button" class="icon-button close-expanded" data-close-expand data-label="close" aria-label="Close">×</button></div></header>
+      <div class="plot">
+        <div class="plot-axis" data-chart="y"></div>
+        <svg data-chart="svg" viewBox="0 0 760 210" preserveAspectRatio="none" role="img"></svg>
+        <p class="plot-empty" data-chart="empty" role="status"></p>
+        <output class="plot-probe hidden" data-chart="probe"></output>
+      </div>
+      <div class="plot-time" data-chart="x"></div><div class="series-legend" data-chart="legend"></div>
+    </section>
+          <section class="workspace-card comments-card" id="bankComments"><header class="panel-head"><h2 data-t="comments"></h2><div class="toolbar"><button type="button" class="icon-button" data-expand="bankComments" data-label="expand" aria-label="Expand">⤢</button><button type="button" class="icon-button close-expanded" data-close-expand data-label="close" aria-label="Close">×</button></div></header>
+      <form class="comment-form"><label class="sr-only" for="bankCommentsInput" data-t="comment"></label><textarea id="bankCommentsInput" rows="2" maxlength="2000" required data-placeholder="commentPlaceholder"></textarea><button class="primary-button" data-t="postComment"></button></form>
+      <ul class="comment-feed" aria-live="polite"></ul>
+    </section>
+        </div>
       </div>
     </main>
+    <div class="version-mark"><span id="appVersion">v0.0.1-SNAPSHOT</span><span>Mihalcea Catalin Antonio</span>
+      <a href="https://github.com/ANTzacalie/esp32-sensor-network" target="_blank" rel="noopener noreferrer" aria-label="GitHub">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54v-2.1c-3.14.69-3.8-1.34-3.8-1.34-.51-1.3-1.25-1.64-1.25-1.64-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1 1.71 2.64 1.22 3.28.93.1-.73.39-1.22.71-1.5-2.5-.29-5.13-1.25-5.13-5.57 0-1.23.44-2.23 1.16-3.02-.12-.29-.5-1.43.11-2.97 0 0 .94-.3 3.09 1.15a10.7 10.7 0 0 1 5.63 0c2.15-1.45 3.09-1.15 3.09-1.15.61 1.54.23 2.68.11 2.97.72.79 1.16 1.79 1.16 3.02 0 4.33-2.64 5.28-5.15 5.56.4.35.76 1.03.76 2.09v3.1c0 .3.2.65.78.54A11.25 11.25 0 0 0 12 .75Z"/></svg>
+      </a></div>
   </div>
+
+  <dialog id="settingsDialog" class="workspace-dialog" aria-labelledby="settingsTitle">
+    <header class="panel-head"><h2 id="settingsTitle" data-t="settings"></h2><button type="button" class="secondary-button" id="closeSettings" data-t="close" ></button></header>
+    <form id="settingsForm">
+      <div class="settings-grid">
+        <label><span data-t="theme"></span><select id="themeSetting"><option value="system" data-t="system"></option><option value="light" data-t="lightTheme"></option><option value="dark" data-t="darkTheme"></option><option value="ocean" data-t="ocean"></option><option value="ember" data-t="ember"></option></select></label>
+        <label><span data-t="font"></span><select id="fontSetting"><option value="default">DM Sans / Barlow</option><option value="system" data-t="system"></option><option value="serif">Serif</option><option value="mono">Monospace</option></select></label>
+        <label><span data-t="language"></span><select id="languageSetting"><option value="ro">Română</option><option value="en">English</option></select></label>
+        <label><span data-t="timeMode"></span><select id="clockSetting"><option value="24">24 h</option><option value="12">12 h</option></select></label>
+      </div>
+      <fieldset id="serverSettings"><legend data-t="serverSettings"></legend>
+        <p class="muted" id="serverSettingsHint"></p>
+        <div class="settings-grid">
+          <label><span data-t="latitude"></span><input id="serverLat" type="number" step="any" min="-90" max="90"></label>
+          <label><span data-t="longitude"></span><input id="serverLon" type="number" step="any" min="-180" max="180"></label>
+          <label><span data-t="timeZone"></span><input id="serverZone" list="timeZones" required><datalist id="timeZones"></datalist></label>
+        </div>
+      </fieldset>
+      <div class="toolbar"><button class="primary-button" data-t="save"></button><span id="settingsStatus" role="status"></span></div>
+    </form>
+    <section class="settings-about"><h3 data-t="about"></h3><p><span data-t="developer"></span> · <strong>Mihalcea Catalin Antonio</strong></p><a href="/LICENSE.txt" target="_blank" rel="noopener" data-t="license"></a></section>
+    <section id="adminSettings" class="hidden settings-about">
+      <h3 data-t="admin"></h3>
+      <div class="toolbar"><button type="button" class="secondary-button" id="addBank" data-t="addBank" ></button><button type="button" class="secondary-button" id="bankInstructions" data-t="csvHelp" ></button><button type="button" class="secondary-button" id="refreshUsers" data-t="users" ></button></div>
+      <p id="sensorCsvHelp" class="muted hidden" data-t="csvFormat"></p>
+      <form id="enrollForm" class="toolbar"><input id="sensorCsv" type="file" accept=".csv,text/csv" required data-label="enroll"><button class="secondary-button" data-t="enroll"></button></form>
+      <form id="commandForm" class="settings-grid">
+        <label><span data-t="command"></span><select id="commandType"><option value="RESTART BANK" data-t="restartBank"></option><option value="RESET BANK" data-t="resetBank"></option><option value="DISCONNECT BANK" data-t="disconnectBank"></option><option value="RESET SENSOR" data-t="resetSensor"></option><option value="MOVE SENSOR" data-t="moveSensor"></option></select></label>
+        <label><span data-t="bank"></span><input id="commandBank" type="number" min="1" max="12" required></label>
+        <label id="commandSensorLabel" class="hidden"><span data-t="sensorNumber"></span><input id="commandSensor" type="number" min="1" max="25"></label>
+        <label id="destinationLabel" class="hidden"><span data-t="destinationBank"></span><input id="destinationBank" type="number" min="1" max="12"></label>
+        <button class="secondary-button" data-t="queueCommand"></button>
+      </form>
+      <div id="adminUserList" aria-live="polite"></div>
+    </section>
+  </dialog>
+  <div id="expandBackdrop" class="hidden"></div>
   <div id="toast" class="toast" role="status"></div>
 </body>
 </html>

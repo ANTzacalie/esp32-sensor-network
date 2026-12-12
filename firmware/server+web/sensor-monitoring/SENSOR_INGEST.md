@@ -6,7 +6,7 @@ Modules can send one reading or a batch of readings to the server. Batch request
 
 `POST /api/ingest/matrix`
 
-Required header: `X-Sensor-Key: <configured key>`
+The source build uses `X-Sensor-Key: <configured key>`. The desktop HTTPS package uses the enrolled 32-character ID in the matrix column `sensor_uuid`. If you send the `X-Sensor-ID` header as well, it must match every row.
 
 Set the key with `SENSOR_API_KEY` before starting the server. The local development fallback is `dev-sensor-key-change-me`.
 
@@ -29,12 +29,13 @@ Column names are case-insensitive; spaces, underscores, and punctuation do not m
 | Field | Accepted examples |
 | --- | --- |
 | Bank | `sensor bank`, `bank_id` |
-| Module number | `sensor number`, `module_number`, `sensor_id` |
+| Module number | `sensor number`, `module_number` |
+| Enrolled device ID (desktop package) | `sensor_uuid`, `device_uuid`, `sensor_id` |
 | Timestamp | `time and date on sensor`, `timestamp`, `recorded_at`; or separate `date` and `time` columns |
 | Temperature | `temperature`, `temp_c` |
 | Pressure | `pressure`, `pressure_hpa` |
-| Humidity | `humidity`, `humidity_pct` |
-| Movement | `movement`, `motion` (number or boolean text) |
+| Humidity | `humidity`, `humidity_pct` (optional) |
+| Movement | `movement`, `motion` (optional, number or boolean text) |
 | Light | `light`, `light_lux`, `illuminance` |
 | Latitude | `latitude`, `lat`, `gps_latitude` (optional; send with longitude) |
 | Longitude | `longitude`, `lon`, `lng`, `gps_longitude` (optional; send with latitude) |
@@ -55,6 +56,18 @@ curl -X POST http://localhost:8080/api/ingest/matrix \
 The existing single-reading endpoint remains available at `POST /api/ingest/{bankId}/{moduleNumber}`.
 
 The single-reading endpoint also accepts optional `latitude` and `longitude` fields in its JSON body. A module's last reported coordinates are returned by `GET /api/banks/{bankId}/modules` and shown in the dashboard's map mode. Existing databases are migrated at startup. Fresh demo installs receive sample locations near Bucharest until real module coordinates arrive.
+
+## Outdoor module over HTTPS
+
+For the desktop package, send the enrolled ID in `X-Sensor-ID` for a single reading. Temperature (°C), pressure (hPa) and light (lux) are required. If the device lacks humidity or motion, omit those fields or send JSON `null`. For a matrix, omit the corresponding columns or put `null` in their cells. The dashboard and exports show `—` for missing measurements. A measured zero is preserved.
+
+```bash
+curl --cacert certificates/hotspot-ca.crt \
+  -H 'Content-Type: application/json' \
+  -H 'X-Sensor-ID: YOUR_32_HEX_ID' \
+  --data '{"temperature":17.4,"pressure":1009.5,"light":420}' \
+  https://127.0.0.1:8443/api/ingest/1/1
+```
 
 ## Run the platform checks
 

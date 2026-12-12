@@ -1,41 +1,30 @@
 #include <algorithm>
-#include <atomic>
+#include <cinttypes>
 #include <cmath>
 
+#include "commands.h"
 #include "configuration.h"
+#include "esp_attr.h"
 #include "sensors.h"
 #include "startup.h"
-#include "freertos/semphr.h"
 #include "telemetry.h"
 
 namespace {
 
-constexpr char TAG[] = "MODUL";
-std::atomic<unsigned> motion_events{0};
-std::atomic<bool> pir_ready{!config::HAS_SR602};
-SemaphoreHandle_t sample_lock;
-telemetry::Sample latest{};
-bool sample_available = false;
-
-void motion_task(void *)
-{
-    vTaskDelay(pdMS_TO_TICKS(config::PIR_WARMUP_MS));
-    int previous = 0;
-    TickType_t last_poll = xTaskGetTickCount();
-
-    while (true) {
-        const int current = sensors::SR602_Read();
-        if (current && !previous)
-            motion_events.fetch_add(1, std::memory_order_relaxed);
-        previous = current;
-        pir_ready.store(true, std::memory_order_release);
-        xTaskDelayUntil(&last_poll, pdMS_TO_TICKS(config::PIR_READ_MS));
-    }
-}
+constexpr char TAG[] = "MODULE";
+constexpr int64_t CYCLE_US = config::UPLOAD_MS * 1000LL;
+constexpr bool USE_COMMANDS = config::SERVER_AUTH == config::ServerAuth::DeviceId;
+constexpr uint32_t CYCLE_MARKER = 0x534D4F4E;
+struct CycleSchedule {
+    uint32_t marker;
+    std::time_t next_upload;
+};
+// Keep the next upload time across a command-triggered software reset.
+RTC_NOINIT_ATTR CycleSchedule schedule;
 
 double estimate_lux(int adc)
 {
-    // Interpolare logaritmica intre cele doua puncte ale calibrarii locale.
+    // Interpolate logarithmically between the two calibration points.
     const double position = static_cast<double>(adc - config::LDR_ADC_DIM) /
                             (config::LDR_ADC_BRIGHT - config::LDR_ADC_DIM);
     return config::LDR_LUX_DIM * std::pow(config::LDR_LUX_BRIGHT / config::LDR_LUX_DIM,
@@ -44,58 +33,136 @@ double estimate_lux(int adc)
 
 esp_err_t read_humidity(float &humidity)
 {
-    if (!startup::USE_AHT20_MOS) {
-        if (!sensors::aht_dev) {
-            const esp_err_t initialized = sensors::AHT20_Init();
-            if (initialized != ESP_OK)
-                return initialized;
-        }
-        return sensors::AHT20_ReadAverage(&humidity);
+    if (!sensors::aht_dev) {
+        const esp_err_t initialized = sensors::AHT20_Init();
+        if (initialized != ESP_OK)
+            return initialized;
     }
-
-    startup::power(startup::MOS_AHT20_GPIO, true);
-    vTaskDelay(pdMS_TO_TICKS(150)); // Asteptam alimentarea inainte de proba pe I2C.
-    esp_err_t result = sensors::AHT20_Init();
-    if (result == ESP_OK)
-        result = sensors::AHT20_ReadAverage(&humidity);
-    if (sensors::aht_dev) {
-        ESP_ERROR_CHECK(i2c_master_bus_rm_device(sensors::aht_dev));
-        sensors::aht_dev = nullptr;
-    }
-    startup::power(startup::MOS_AHT20_GPIO, false);
-    return result;
+    return sensors::AHT20_ReadAverage(&humidity);
 }
 
-void upload_task(void *)
+unsigned observe_motion()
 {
-    const TickType_t period = pdMS_TO_TICKS(config::UPLOAD_MS);
-    int64_t last_sent_us = -1;
+    if (startup::SWITCH_PIR)
+        startup::power(startup::PIR_SWITCH_GPIO, true);
+    // Warm up after every power-on. Ignore changes during stabilization.
+    vTaskDelay(pdMS_TO_TICKS(config::PIR_WARMUP_MS));
+    unsigned events = 0;
+    int previous = 0;
+    TickType_t last_poll = xTaskGetTickCount();
+    const TickType_t start = last_poll;
+    while (xTaskGetTickCount() - start < pdMS_TO_TICKS(config::PIR_OBSERVATION_MS)) {
+        const int current = sensors::SR602_Read();
+        if (current && !previous)
+            ++events;
+        previous = current;
+        xTaskDelayUntil(&last_poll, pdMS_TO_TICKS(config::PIR_READ_MS));
+    }
+
+    if (startup::SWITCH_PIR)
+        startup::power(startup::PIR_SWITCH_GPIO, false);
+    return events;
+}
+
+bool sample_sensors(telemetry::Sample &sample)
+{
+    // Retry initialization next cycle after a wiring or bus error.
+    static bool bmp_ready = false;
+    if (!bmp_ready) {
+        const esp_err_t result = sensors::BMP280_Init();
+        if (result != ESP_OK) {
+            ESP_LOGW(TAG, "Unable to initialize the BMP280: %s", esp_err_to_name(result));
+            return false;
+        }
+        bmp_ready = true;
+    }
+
+    if (config::HAS_SR602)
+        sample.movement = observe_motion();
+
+    if (sensors::BMP280_ReadAverage(&sample.temperature, &sample.pressure) != ESP_OK) {
+        ESP_LOGW(TAG, "BMP280 reading failed");
+        return false;
+    }
+
+    if (config::HAS_AHT20) {
+        float humidity;
+        if (read_humidity(humidity) == ESP_OK)
+            sample.humidity = humidity;
+        else
+            ESP_LOGW(TAG, "AHT20 reading failed; humidity is unavailable");
+    }
+
+    if (startup::SWITCH_LDR) {
+        startup::power(startup::LDR_SWITCH_GPIO, true);
+        vTaskDelay(pdMS_TO_TICKS(config::LDR_SETTLE_MS));
+    }
+    sample.light = estimate_lux(sensors::LDR_Read());
+    if (startup::SWITCH_LDR)
+        startup::power(startup::LDR_SWITCH_GPIO, false);
+    sample.measured_us = esp_timer_get_time();
+    ESP_LOGI(TAG, "Temperature %.2f C | Pressure %.2f hPa | Light %.2f lux",
+             sample.temperature, sample.pressure, sample.light);
+    return true;
+}
+
+void sleep_until(int64_t deadline)
+{
+    // Blocking here lets idle/tickless enter automatic light sleep. Wi-Fi can still handle DTIM.
+    for (int64_t remaining = deadline - esp_timer_get_time(); remaining > 0;
+         remaining = deadline - esp_timer_get_time()) {
+        vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS(remaining / 1000)));
+    }
+}
+
+void sample_task(void *)
+{
+    const bool wifi = telemetry::init();
+    if constexpr (config::DEEP_SLEEP) {
+        // Poll first. If a reset command reboots the chip, the receipt is acknowledged
+        // on the next boot and that boot continues with this cycle's one sample.
+        const bool connected = wifi && telemetry::ready();
+        if (connected && USE_COMMANDS)
+            commands::poll();
+
+        telemetry::Sample sample{};
+        if (sample_sensors(sample) && connected && telemetry::ready())
+            telemetry::upload(sample);
+        if (wifi)
+            telemetry::stop();
+
+        // The four-hour period includes time spent awake. Leave a small positive sleep
+        // interval if this cycle overruns, for example during a shortened bench test.
+        const auto remaining = std::max<int64_t>(100000, CYCLE_US - esp_timer_get_time());
+        ESP_LOGI(TAG, "Wi-Fi off. Entering deep sleep for %" PRId64 " ms", remaining / 1000);
+        startup::deep_sleep(static_cast<uint64_t>(remaining));
+    }
+
+    if (wifi && USE_COMMANDS && esp_reset_reason() == ESP_RST_SW && schedule.marker == CYCLE_MARKER) {
+        // Confirm the reset as soon as the connection is back, even though no upload is due.
+        if (telemetry::ready()) {
+            commands::poll();
+            const auto remaining = (schedule.next_upload - std::time(nullptr)) * 1000000LL;
+            if (remaining > 0 && remaining <= CYCLE_US)
+                sleep_until(esp_timer_get_time() + remaining);
+        }
+    }
+
     while (true) {
-        const TickType_t started = xTaskGetTickCount();
-        xSemaphoreTake(sample_lock, portMAX_DELAY);
-        telemetry::Sample sample = latest;
-        const bool available = sample_available;
-        xSemaphoreGive(sample_lock);
-
-        if (available && sample.measured_us != last_sent_us &&
-            pir_ready.load(std::memory_order_acquire) && telemetry::ready()) {
-            // Wi-Fi si SNTP pot dura. Luam cea mai recenta citire dupa reconectare.
-            xSemaphoreTake(sample_lock, portMAX_DELAY);
-            sample = latest;
-            const bool fresh = sample_available && sample.measured_us != last_sent_us;
-            xSemaphoreGive(sample_lock);
-
-            if (fresh) {
-                sample.movement = motion_events.load(std::memory_order_relaxed);
-                if (telemetry::upload(sample)) {
-                    motion_events.fetch_sub(sample.movement, std::memory_order_relaxed);
-                    last_sent_us = sample.measured_us;
-                }
+        const int64_t started = esp_timer_get_time();
+        telemetry::Sample sample{};
+        const bool measured = sample_sensors(sample);
+        if (wifi && telemetry::ready()) {
+            if (measured)
+                telemetry::upload(sample);
+            if (USE_COMMANDS) {
+                // Commit our cadence before the command handler can restart the chip.
+                const int64_t remaining = std::max<int64_t>(0, started + CYCLE_US - esp_timer_get_time());
+                schedule = {CYCLE_MARKER, std::time(nullptr) + (remaining + 999999) / 1000000};
+                commands::poll();
             }
         }
-        // Daca hotspotul cade, pastram citirea cea mai recenta si numarul de miscari.
-        const TickType_t elapsed = xTaskGetTickCount() - started;
-        vTaskDelay(elapsed < period ? period - elapsed : period);
+        sleep_until(started + CYCLE_US);
     }
 }
 
@@ -108,72 +175,15 @@ extern "C" void app_main()
     static_assert(config::LDR_ADC_BRIGHT != config::LDR_ADC_DIM);
     static_assert(config::LDR_LUX_DIM > 0 && config::LDR_LUX_BRIGHT > config::LDR_LUX_DIM);
     static_assert(pdMS_TO_TICKS(config::PIR_READ_MS) > 0 && pdMS_TO_TICKS(config::UPLOAD_MS) > 0);
-    static_assert(config::BMP_READ_MS > 0 && config::AHT_READ_MS > 0 && config::LDR_READ_MS > 0);
+    static_assert(config::PIR_WARMUP_MS > 0 && config::PIR_OBSERVATION_MS >= config::PIR_READ_MS);
     static_assert(!config::SEND_LOCATION ||
                   (config::LATITUDE >= -90 && config::LATITUDE <= 90 &&
                    config::LONGITUDE >= -180 && config::LONGITUDE <= 180));
 
     startup::init();
     sensors::LDR_Init();
-    sensors::BMP280_Init();
-    sample_lock = xSemaphoreCreateMutex();
-    ESP_ERROR_CHECK(sample_lock ? ESP_OK : ESP_ERR_NO_MEM);
-
-    if (config::HAS_SR602) {
+    if (config::HAS_SR602)
         sensors::SR602_Init();
-        ESP_ERROR_CHECK(xTaskCreate(motion_task, "SR602", 2048, nullptr, 5, nullptr) ==
-                        pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
-    }
-    if (telemetry::init())
-        ESP_ERROR_CHECK(xTaskCreate(upload_task, "HTTPS", 8192, nullptr, 4, nullptr) ==
-                        pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
-
-    telemetry::Sample sample{};
-    bool bmp_ok = false, aht_ok = false, ldr_ok = false;
-    int64_t next_bmp = 0, next_aht = 0, next_ldr = 0;
-    while (true) {
-        bool updated = false;
-        if (esp_timer_get_time() >= next_bmp) {
-            next_bmp = esp_timer_get_time() + config::BMP_READ_MS * 1000LL;
-            bmp_ok = sensors::BMP280_ReadAverage(&sample.temperature, &sample.pressure) == ESP_OK;
-            updated = true;
-            if (!bmp_ok)
-                ESP_LOGW(TAG, "Citirea BMP280 a esuat");
-        }
-        if (esp_timer_get_time() >= next_aht) {
-            next_aht = esp_timer_get_time() + config::AHT_READ_MS * 1000LL;
-            aht_ok = read_humidity(sample.humidity) == ESP_OK;
-            updated = true;
-            if (!aht_ok)
-                ESP_LOGW(TAG, "Citirea AHT20 a esuat");
-        }
-        if (esp_timer_get_time() >= next_ldr) {
-            next_ldr = esp_timer_get_time() + config::LDR_READ_MS * 1000LL;
-            if (startup::USE_LDR_MOS) {
-                startup::power(startup::MOS_LDR_GPIO, true);
-                vTaskDelay(pdMS_TO_TICKS(config::LDR_SETTLE_MS));
-            }
-            sample.light = estimate_lux(sensors::LDR_Read());
-            if (startup::USE_LDR_MOS)
-                startup::power(startup::MOS_LDR_GPIO, false);
-            ldr_ok = true;
-            updated = true;
-        }
-
-        if (updated) {
-            xSemaphoreTake(sample_lock, portMAX_DELAY);
-            sample_available = bmp_ok && aht_ok && ldr_ok;
-            if (sample_available) {
-                sample.measured_us = esp_timer_get_time();
-                latest = sample;
-            }
-            xSemaphoreGive(sample_lock);
-            if (sample_available)
-                ESP_LOGI(TAG, "Temperatura %.2f C | Presiune %.2f hPa | Umiditate %.2f %% | Lumina %.2f lux",
-                         sample.temperature, sample.pressure, sample.humidity, sample.light);
-        }
-        // Dormim pana la urmatoarea citire. PIR si Wi-Fi ruleaza separat.
-        const int64_t remaining = std::min({next_bmp, next_aht, next_ldr}) - esp_timer_get_time();
-        vTaskDelay(remaining > 0 ? std::max<TickType_t>(1, pdMS_TO_TICKS(remaining / 1000)) : 1);
-    }
+    ESP_ERROR_CHECK(xTaskCreate(sample_task, "SensorMon", 8192, nullptr, 4, nullptr) ==
+                    pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 }

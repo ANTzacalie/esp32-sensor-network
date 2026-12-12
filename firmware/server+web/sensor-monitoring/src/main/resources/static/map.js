@@ -1,13 +1,14 @@
 /* Display the supplied modules over OpenStreetMap raster tiles. */
-const sensorMap = (() => {
-  const canvas = document.querySelector('#mapCanvas');
-  const tiles = document.querySelector('#mapTiles');
-  const markers = document.querySelector('#mapMarkers');
-  const empty = document.querySelector('#mapEmpty');
-  const zoomLevel = document.querySelector('#mapZoomLevel');
-  const zoomIn = document.querySelector('#mapZoomIn');
-  const zoomOut = document.querySelector('#mapZoomOut');
-  const fitButton = document.querySelector('#mapFit');
+function createSensorMap(panel, translate) {
+  const within = name => panel.querySelector('[data-map="' + name + '"]');
+  const canvas = within('canvas');
+  const tiles = within('tiles');
+  const markers = within('markers');
+  const empty = within('empty');
+  const zoomLevel = within('zoom-level');
+  const zoomIn = within('zoom-in');
+  const zoomOut = within('zoom-out');
+  const fitButton = within('fit');
   const tileNotice = document.createElement('span');
   canvas.querySelector('.map-attribution').prepend(tileNotice);
 
@@ -68,7 +69,7 @@ const sensorMap = (() => {
 
   function updateTileNotice() {
     const missing = Array.from(tileCache.values()).some(tile => tile.dataset.failed === 'true');
-    tileNotice.textContent = missing ? 'Map tiles unavailable · ' : '';
+    tileNotice.textContent = missing ? translate('noTiles') + ' · ' : '';
   }
 
   function drawTiles(left, top, width, height, count) {
@@ -169,8 +170,8 @@ const sensorMap = (() => {
     located = modules.filter(hasLocation);
     selectedId = activeId;
     onSelect = handleSelect;
-    document.querySelector('#mapBankTitle').textContent = title;
-    document.querySelector('#mapLocationCount').textContent = `${located.length} of ${modules.length} modules located`;
+    within('title').textContent = title;
+    within('count').textContent = translate('located', located.length, modules.length);
     empty.classList.toggle('hidden', located.length > 0);
     zoomLevel.textContent = located.length ? String(zoom) : '—';
     fitButton.disabled = zoomIn.disabled = zoomOut.disabled = !located.length;
@@ -216,5 +217,5 @@ const sensorMap = (() => {
   canvas.addEventListener('lostpointercapture', () => { drag = null; canvas.classList.remove('dragging'); });
   new ResizeObserver(redrawSoon).observe(canvas);
   return { render, reset, fit };
-})();
+}
 

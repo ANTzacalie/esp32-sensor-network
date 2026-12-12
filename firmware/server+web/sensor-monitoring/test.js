@@ -153,6 +153,25 @@ async function exerciseIngestion({ request, get, post }, sensor, sensorKey) {
         sensor.bankId, sensor.number, new Date(serverTime - hoursAgo * 3600000).toISOString().slice(0, -1),
         23, 1000, 40, 'on', light, null, null,
     ];
+    await check('Outdoor uploads preserve absent measurements as null and real zeros as zero', async () => {
+        const outdoor = { temperature: 19.25, pressure: 1007, light: 7325 };
+        await post(single, outdoor, keyHeader);
+        const latest = (await get(`/api/banks/${sensor.bankId}/modules`)).find(module => module.id === sensor.id);
+        assert.equal(latest.humidity, null);
+        assert.equal(latest.movement, null);
+        assert.equal(latest.light, outdoor.light);
+        const timestamp = new Date(serverTime - 300000).toISOString().slice(0, -1);
+        const outdoorHeaders = ['bank', 'sensor number', 'timestamp', 'temperature', 'pressure', 'light'];
+        const outdoorRow = [sensor.bankId, sensor.number, timestamp, 19.25, 1007, 7326];
+        assert.equal((await post(matrix, { headers: outdoorHeaders, rows: [outdoorRow] }, keyHeader)).rowsAccepted, 1);
+        await post(single, { ...outdoor, humidity: 0, movement: 0, light: 7327 }, keyHeader);
+        const points = await history(1);
+        for (const [light, expected] of [[7325, null], [7326, null], [7327, 0]]) {
+            const point = points.find(candidate => candidate.light === light);
+            assert.equal(point.humidity, expected);
+            assert.equal(point.movement, expected);
+        }
+    });
     await check('POST a sensor matrix and GET readings in the requested hour windows', async () => {
         const rows = [row(0.25, 7311), row(2, 7312), row(25, 7313), row(32 * 24, 7314)];
         assert.deepEqual(await post(matrix, { headers, rows }, keyHeader), { status: 'accepted', rowsAccepted: 4 });

@@ -1,0 +1,31 @@
+ns-3.44 C++ library output. Equivalent upstream ns3 commands are shown for reproduction.
+
+$ ./ns3 run "scratch/sensormon-wsn"
+nodes=2 profile=indoor duration_s=14400.00000 awake=0.45000 keepAwake=0 beaconWake=1 downlink_B=10170 radio_J=80.44090 radio_mA=1.69278
+nodes=2 profile=outdoor duration_s=14400.00000 awake=0.45000 keepAwake=0 beaconWake=1 downlink_B=10170 radio_J=80.44128 radio_mA=1.69279
+total_uplink_B=4640
+
+$ ./ns3 run "scratch/sensormon-wsn --nodes=25"
+nodes=25 profile=indoor duration_s=14400.00000 awake=0.45000 keepAwake=0 beaconWake=1 downlink_B=10170 radio_J=80.47782 radio_mA=1.69356
+nodes=25 profile=outdoor duration_s=14400.00000 awake=0.45000 keepAwake=0 beaconWake=1 downlink_B=10170 radio_J=80.47819 radio_mA=1.69356
+total_uplink_B=58000
+
+$ ./ns3 run "scratch/sensormon-wsn --keepAwake=1"
+nodes=2 profile=indoor duration_s=14400.00000 awake=0.45000 keepAwake=1 beaconWake=1 downlink_B=10170 radio_J=1443.76189 radio_mA=30.38219
+nodes=2 profile=outdoor duration_s=14400.00000 awake=0.45000 keepAwake=1 beaconWake=1 downlink_B=10170 radio_J=1443.76189 radio_mA=30.38219
+total_uplink_B=4640
+
+$ ./ns3 run "scratch/sensormon-wsn --beaconWake=0"
+nodes=2 profile=indoor duration_s=14400.00000 awake=0.45000 keepAwake=0 beaconWake=0 downlink_B=10170 radio_J=38.26138 radio_mA=0.80516
+nodes=2 profile=outdoor duration_s=14400.00000 awake=0.45000 keepAwake=0 beaconWake=0 downlink_B=10170 radio_J=38.26177 radio_mA=0.80517
+total_uplink_B=4640
+
+$ ./ns3 run "scratch/sensormon-wsn --deepSleep=1 --awake=2"
+nodes=2 profile=indoor duration_s=14400.00000 awake=2.00000 keepAwake=0 beaconWake=0 deepSleep=1 downlink_B=10170 radio_J=0.50538 radio_mA=0.01064
+nodes=2 profile=outdoor duration_s=14400.00000 awake=2.00000 keepAwake=0 beaconWake=0 deepSleep=1 downlink_B=10170 radio_J=0.50577 radio_mA=0.01064
+total_uplink_B=4640
+
+$ ./ns3 run "scratch/sensormon-wsn --deepSleep=1 --awake=2 --nodes=25"
+nodes=25 profile=indoor duration_s=14400.00000 awake=2.00000 keepAwake=0 beaconWake=0 deepSleep=1 downlink_B=10170 radio_J=0.54230 radio_mA=0.01141
+nodes=25 profile=outdoor duration_s=14400.00000 awake=2.00000 keepAwake=0 beaconWake=0 deepSleep=1 downlink_B=10170 radio_J=0.54268 radio_mA=0.01142
+total_uplink_B=58000

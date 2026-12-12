@@ -27,8 +27,25 @@ CREATE TABLE IF NOT EXISTS sensor_reading (
   recorded_at TEXT NOT NULL,
   temperature REAL NOT NULL,
   pressure REAL NOT NULL,
-  humidity REAL NOT NULL,
-  movement INTEGER NOT NULL,
+  humidity REAL,
+  movement INTEGER,
   light REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_readings_module_time ON sensor_reading(module_id, recorded_at);
+
+-- Preferințe comune și comentarii pe module sau bănci.
+CREATE TABLE IF NOT EXISTS workspace_settings (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  latitude REAL,
+  longitude REAL,
+  time_zone TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workspace_comment (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK(kind IN ('banks', 'modules')),
+  target_id INTEGER NOT NULL,
+  author TEXT NOT NULL,
+  comment TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_comment_target ON workspace_comment(kind,target_id,id);

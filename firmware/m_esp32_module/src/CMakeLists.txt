@@ -2,10 +2,10 @@ idf_component_register(
     SRCS "main.cpp"
     INCLUDE_DIRS "../include"
     PRIV_REQUIRES esp_adc esp_driver_gpio esp_driver_i2c esp_event esp_http_client
-                  esp_netif esp_pm esp_timer esp_wifi mbedtls nvs_flash
+                  esp_hw_support esp_netif esp_pm esp_timer esp_wifi mbedtls nvs_flash
 )
 
-# Pentru un server local se include certificatul public al CA, fara cheia privata.
+# Embed only the public CA certificate for a local server.
 set(server_ca "${CMAKE_CURRENT_LIST_DIR}/../certificates/server-ca.pem")
 if(EXISTS "${server_ca}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${server_ca}")
